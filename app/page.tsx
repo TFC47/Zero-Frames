@@ -55,7 +55,7 @@ export default function ZeroFrames() {
     maxFiles: 1,
   });
 
-  const convertToGif = async () => {
+const convertToGif = async () => {
     if (!videoFile || !mediaRef.current) return;
     setIsProcessing(true);
     
@@ -86,12 +86,14 @@ export default function ZeroFrames() {
     
     await ffmpeg.exec(['-i', inputName, '-vf', filterString, '-c:v', 'gif', 'output.gif']);
     const data = await ffmpeg.readFile('output.gif');
-    const url = URL.createObjectURL(new Blob([data as Uint8Array], { type: 'image/gif' }));
+    
+    // THE FIX: We cast to 'any' here to bypass the SharedArrayBuffer strictness on Vercel
+    const url = URL.createObjectURL(new Blob([data as any], { type: 'image/gif' }));
     
     setGifUrl(url);
     setIsProcessing(false);
   };
-
+  
   // Calculate live real pixel dimensions for the UI
   let realW = 0, realH = 0, realX = 0, realY = 0;
   if (completedCrop && mediaRef.current) {

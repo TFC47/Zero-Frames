@@ -1,11 +1,1743 @@
 "use client";
 
-import React from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import {
+  FilePlus2,
+  Scissors,
+  RotateCw,
+  RotateCcw,
+  Trash2,
+  Type,
+  PenTool,
+  Highlighter,
+  Image as ImageIcon,
+  FileSignature,
+  EyeOff,
+  MousePointer,
+  Download,
+  Minimize2,
+  Images,
+  FileText,
+  ArrowUp,
+  ArrowDown,
+  ZoomIn,
+  ZoomOut,
+  Loader2,
+  Undo2,
+  GripVertical,
+} from "lucide-react";
+import {
+  buildEditedPdf,
+  buildRasterizedPdf,
+  convertImagesToPdf,
+  parsePageRanges,
+  splitPdfIntoSinglePages,
+  type EditablePdfPage,
+  type PdfAnnotation,
+  type PdfFontFamily,
+  type PdfPageSizePreset,
+} from "@/lib/pdf/pdfEngine";
+import {
+  loadPdfDocumentProxy,
+  normalizeImageFileForPdf,
+  renderPdfPageToBlob,
+} from "@/lib/pdf/pdfClientRenderer";
+import { SignatureModal, type SignatureResult } from "./pdf/SignatureModal";
+import { DropzoneCard } from "@/components/shared/DropzoneCard";
+import { useObjectUrls } from "@/lib/memory/objectUrlManager";
+import {
+  computeSizeDelta,
+  formatBytes,
+  triggerDownload,
+  uid,
+} from "@/lib/utils/formatters";
+import { createBatchZip } from "@/lib/zip/batchZip";
+
+type EditorTool =
+  | "select"
+  | "text"
+  | "draw"
+  | "highlight"
+  | "redact";
+
+interface LoadedSourceDoc {
+  id: string;
+  name: string;
+  bytes: Uint8Array;
+  proxy: PDFDocumentProxy;
+}
+
+interface ImageToPdfCard {
+  id: string;
+  file: File;
+  previewUrl: string;
+}
 
 export function PdfEditorModule() {
+  const { createUrl, revokeUrl, revokeAll } = useObjectUrls();
+
+  const [workspaceMode, setWorkspaceMode] = useState<"editor" | "images-to-pdf">(
+    "editor"
+  );
+
+  // Loaded PDF sources & virtual editable page array
+  const sourceDocsRef = useRef<Map<string, LoadedSourceDoc>>(new Map());
+  const [pages, setPages] = useState<EditablePdfPage[]>([]);
+  const [selectedPageIdx, setSelectedPageIdx] = useState<number>(0);
+  const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
+  const [mainPageUrl, setMainPageUrl] = useState<string | null>(null);
+  const [mainPageAspect, setMainPageAspect] = useState<number>(8.5 / 11);
+  const [zoom, setZoom] = useState<number>(100);
+  const [dragPageIdx, setDragPageIdx] = useState<number | null>(null);
+
+  // Active annotation tool & style settings
+  const [tool, setTool] = useState<EditorTool>("select");
+  const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
+  const [textColor, setTextColor] = useState<string>("#0f172a");
+  const [fontSize, setFontSize] = useState<number>(16);
+  const [fontFamily, setFontFamily] = useState<PdfFontFamily>("helvetica");
+  const [fontBold, setFontBold] = useState<boolean>(false);
+  const [drawColor, setDrawColor] = useState<string>("#ef4444");
+  const [strokeWidth, setStrokeWidth] = useState<number>(3);
+  const [highlightColor, setHighlightColor] = useState<string>("#facc15");
+  const [showSignatureModal, setShowSignatureModal] = useState<boolean>(false);
+
+  // Interactive pointer state on page overlay
+  const pageContainerRef = useRef<HTMLDivElement | null>(null);
+  const [draftBox, setDraftBox] = useState<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+  } | null>(null);
+  const [draftStroke, setDraftStroke] = useState<{ nx: number; ny: number }[]>(
+    []
+  );
+  const [draggingAnn, setDraggingAnn] = useState<{
+    id: string;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
+
+  // Export / Split / Compress / PDF->Images controls
+  const [rangeInput, setRangeInput] = useState<string>("1");
+  const [flattenRedactions, setFlattenRedactions] = useState<boolean>(false);
+  const [compressLevel, setCompressLevel] = useState<
+    "lossless" | "medium" | "extreme"
+  >("medium");
+  const [pdfToImgFormat, setPdfToImgFormat] = useState<"png" | "jpeg">("png");
+  const [pdfToImgScale, setPdfToImgScale] = useState<number>(2);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{
+    tone: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  // Images -> PDF state
+  const [imgCards, setImgCards] = useState<ImageToPdfCard[]>([]);
+  const [imgPageSize, setImgPageSize] = useState<PdfPageSizePreset>("a4");
+  const [imgOrientation, setImgOrientation] = useState<
+    "portrait" | "landscape"
+  >("portrait");
+  const [imgMarginPt, setImgMarginPt] = useState<number>(24);
+
+  const currentPage = pages[selectedPageIdx] ?? null;
+
+  // Total original input bytes across loaded PDFs
+  const totalInputBytes = Array.from(sourceDocsRef.current.values()).reduce(
+    (acc, d) => acc + d.bytes.byteLength,
+    0
+  );
+
+  // Load & append one or more PDF files (supports Merge PDFs seamlessly!)
+  const handlePdfFilesAccepted = useCallback(
+    async (accepted: File[]) => {
+      if (accepted.length === 0) return;
+      setBusyLabel("Loading & indexing PDF pages...");
+      setStatusBanner(null);
+
+      try {
+        const newlyAddedPages: EditablePdfPage[] = [];
+        const newThumbs: Record<string, string> = {};
+
+        for (const file of accepted) {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const docId = uid("pdfdoc");
+          const proxy = await loadPdfDocumentProxy(bytes);
+          sourceDocsRef.current.set(docId, {
+            id: docId,
+            name: file.name,
+            bytes,
+            proxy,
+          });
+
+          for (let p = 0; p < proxy.numPages; p++) {
+            const pageId = uid("pg");
+            newlyAddedPages.push({
+              id: pageId,
+              sourceDocId: docId,
+              sourceDocName: file.name,
+              sourcePageIndex: p,
+              addedRotation: 0,
+              annotations: [],
+            });
+            const thumb = await renderPdfPageToBlob(proxy, p, {
+              scale: 0.28,
+              mimeType: "image/jpeg",
+              quality: 0.75,
+            });
+            newThumbs[pageId] = createUrl(thumb.blob);
+          }
+        }
+
+        setThumbUrls((prev) => ({ ...prev, ...newThumbs }));
+        setPages((prev) => {
+          const combined = [...prev, ...newlyAddedPages];
+          setRangeInput(`1-${combined.length}`);
+          return combined;
+        });
+      } catch (err) {
+        setStatusBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to parse PDF file",
+        });
+      } finally {
+        setBusyLabel(null);
+      }
+    },
+    [createUrl]
+  );
+
+  // Re-render active page high-DPI canvas when selected page or its rotation changes
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentPage) {
+      setMainPageUrl(null);
+      return;
+    }
+    const src = sourceDocsRef.current.get(currentPage.sourceDocId);
+    if (!src) return;
+
+    renderPdfPageToBlob(src.proxy, currentPage.sourcePageIndex, {
+      scale: 1.75,
+      addedRotationDeg: currentPage.addedRotation,
+      mimeType: "image/png",
+    })
+      .then((rendered) => {
+        if (cancelled) return;
+        const url = createUrl(rendered.blob);
+        setMainPageAspect(rendered.widthPx / Math.max(1, rendered.heightPx));
+        setMainPageUrl((prev) => {
+          if (prev) revokeUrl(prev);
+          return url;
+        });
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    createUrl,
+    currentPage,
+    currentPage?.addedRotation,
+    currentPage?.id,
+    currentPage?.sourceDocId,
+    currentPage?.sourcePageIndex,
+    revokeUrl,
+  ]);
+
+  // Rotate a page and refresh its thumbnail
+  const rotatePage = async (idx: number, deltaDeg: number) => {
+    const target = pages[idx];
+    if (!target) return;
+    const nextRot = (((target.addedRotation + deltaDeg) % 360) + 360) % 360;
+
+    setPages((prev) =>
+      prev.map((p, i) => (i === idx ? { ...p, addedRotation: nextRot } : p))
+    );
+
+    const src = sourceDocsRef.current.get(target.sourceDocId);
+    if (src) {
+      const thumb = await renderPdfPageToBlob(src.proxy, target.sourcePageIndex, {
+        scale: 0.28,
+        addedRotationDeg: nextRot,
+        mimeType: "image/jpeg",
+        quality: 0.75,
+      });
+      const url = createUrl(thumb.blob);
+      setThumbUrls((prev) => {
+        if (prev[target.id]) revokeUrl(prev[target.id]);
+        return { ...prev, [target.id]: url };
+      });
+    }
+  };
+
+  const movePage = (fromIdx: number, toIdx: number) => {
+    if (toIdx < 0 || toIdx >= pages.length || fromIdx === toIdx) return;
+    setPages((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
+    setSelectedPageIdx(toIdx);
+  };
+
+  const deletePage = (idx: number) => {
+    if (pages.length <= 1) {
+      setStatusBanner({
+        tone: "error",
+        text: "A document must keep at least 1 page. Use Clear Workspace to close.",
+      });
+      return;
+    }
+    const target = pages[idx];
+    if (target && thumbUrls[target.id]) {
+      revokeUrl(thumbUrls[target.id]);
+    }
+    setPages((prev) => prev.filter((_, i) => i !== idx));
+    setSelectedPageIdx((cur) => Math.max(0, Math.min(pages.length - 2, cur)));
+  };
+
+  const addAnnotationToCurrentPage = useCallback(
+    (ann: PdfAnnotation) => {
+      setPages((prev) =>
+        prev.map((p, i) =>
+          i === selectedPageIdx
+            ? { ...p, annotations: [...p.annotations, ann] }
+            : p
+        )
+      );
+      setSelectedAnnId(ann.id);
+    },
+    [selectedPageIdx]
+  );
+
+  const updateCurrentAnnotation = (
+    id: string,
+    updater: (ann: PdfAnnotation) => PdfAnnotation
+  ) => {
+    setPages((prev) =>
+      prev.map((p, i) =>
+        i === selectedPageIdx
+          ? {
+              ...p,
+              annotations: p.annotations.map((a) =>
+                a.id === id ? updater(a) : a
+              ),
+            }
+          : p
+      )
+    );
+  };
+
+  const removeAnnotation = (id: string) => {
+    setPages((prev) =>
+      prev.map((p, i) =>
+        i === selectedPageIdx
+          ? { ...p, annotations: p.annotations.filter((a) => a.id !== id) }
+          : p
+      )
+    );
+    if (selectedAnnId === id) setSelectedAnnId(null);
+  };
+
+  const undoLastAnnotation = () => {
+    if (!currentPage || currentPage.annotations.length === 0) return;
+    setPages((prev) =>
+      prev.map((p, i) =>
+        i === selectedPageIdx
+          ? { ...p, annotations: p.annotations.slice(0, -1) }
+          : p
+      )
+    );
+  };
+
+  // Insert Image onto current page
+  const handleInsertImageOverlay = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !currentPage) return;
+    try {
+      const norm = await normalizeImageFileForPdf(file);
+      const previewUrl = createUrl(
+        new Blob([new Uint8Array(norm.bytes)], { type: norm.mimeType })
+      );
+      const nw = 0.28;
+      const nh = Math.min(
+        0.5,
+        (nw * mainPageAspect) / (norm.width / Math.max(1, norm.height))
+      );
+      addAnnotationToCurrentPage({
+        id: uid("ann_img"),
+        kind: "image",
+        nx: 0.36,
+        ny: 0.35,
+        nw,
+        nh,
+        imageBytes: norm.bytes,
+        mimeType: norm.mimeType,
+        previewUrl,
+      });
+      setTool("select");
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Failed to insert image",
+      });
+    }
+  };
+
+  const handleConfirmSignature = (sig: SignatureResult) => {
+    setShowSignatureModal(false);
+    if (!currentPage) return;
+    const previewUrl = createUrl(
+      new Blob([new Uint8Array(sig.bytes)], { type: sig.mimeType })
+    );
+    const nw = 0.26;
+    const nh = Math.min(0.22, (nw * mainPageAspect) / Math.max(0.5, sig.aspectRatio));
+    addAnnotationToCurrentPage({
+      id: uid("ann_sig"),
+      kind: "signature",
+      nx: 0.6,
+      ny: 0.78,
+      nw,
+      nh,
+      imageBytes: sig.bytes,
+      mimeType: sig.mimeType,
+      previewUrl,
+    });
+    setTool("select");
+  };
+
+  // Pointer coordinates normalized [0..1] inside pageContainerRef
+  const getNormCoords = (clientX: number, clientY: number) => {
+    const el = pageContainerRef.current;
+    if (!el) return { nx: 0, ny: 0 };
+    const rect = el.getBoundingClientRect();
+    return {
+      nx: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+      ny: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const handleOverlayMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!currentPage) return;
+    const { nx, ny } = getNormCoords(e.clientX, e.clientY);
+
+    if (tool === "text") {
+      addAnnotationToCurrentPage({
+        id: uid("ann_txt"),
+        kind: "text",
+        nx,
+        ny,
+        text: "Double-click or edit text",
+        fontSize,
+        fontFamily,
+        bold: fontBold,
+        color: textColor,
+      });
+      setTool("select");
+      return;
+    }
+
+    if (tool === "highlight" || tool === "redact") {
+      setDraftBox({ startX: nx, startY: ny, curX: nx, curY: ny });
+      return;
+    }
+
+    if (tool === "draw") {
+      setDraftStroke([{ nx, ny }]);
+      return;
+    }
+
+    if (e.target === e.currentTarget) {
+      setSelectedAnnId(null);
+    }
+  };
+
+  const handleOverlayMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const { nx, ny } = getNormCoords(e.clientX, e.clientY);
+
+    if (draggingAnn) {
+      updateCurrentAnnotation(draggingAnn.id, (ann) => {
+        if (ann.kind === "draw") return ann;
+        return {
+          ...ann,
+          nx: Math.max(0, Math.min(0.96, nx - draggingAnn.offsetX)),
+          ny: Math.max(0, Math.min(0.96, ny - draggingAnn.offsetY)),
+        };
+      });
+      return;
+    }
+
+    if (draftBox) {
+      setDraftBox((prev) => (prev ? { ...prev, curX: nx, curY: ny } : null));
+      return;
+    }
+
+    if (draftStroke.length > 0) {
+      setDraftStroke((prev) => [...prev, { nx, ny }]);
+    }
+  };
+
+  const handleOverlayMouseUp = () => {
+    if (draggingAnn) {
+      setDraggingAnn(null);
+      return;
+    }
+
+    if (draftBox && (tool === "highlight" || tool === "redact")) {
+      const nx = Math.min(draftBox.startX, draftBox.curX);
+      const ny = Math.min(draftBox.startY, draftBox.curY);
+      const nw = Math.abs(draftBox.curX - draftBox.startX);
+      const nh = Math.abs(draftBox.curY - draftBox.startY);
+      setDraftBox(null);
+      if (nw > 0.01 && nh > 0.008) {
+        addAnnotationToCurrentPage({
+          id: uid(`ann_${tool}`),
+          kind: tool,
+          nx,
+          ny,
+          nw,
+          nh,
+          color: tool === "redact" ? "#000000" : highlightColor,
+        });
+      }
+      return;
+    }
+
+    if (draftStroke.length > 1 && tool === "draw") {
+      addAnnotationToCurrentPage({
+        id: uid("ann_draw"),
+        kind: "draw",
+        points: draftStroke,
+        color: drawColor,
+        strokeWidth,
+      });
+    }
+    setDraftStroke([]);
+  };
+
+  const getSourceBytesMap = () => {
+    const map = new Map<string, Uint8Array>();
+    sourceDocsRef.current.forEach((v, k) => map.set(k, v.bytes));
+    return map;
+  };
+
+  // Export Edited PDF (with optional irreversible Burn-In Redactions!)
+  const handleExportPdf = async () => {
+    if (pages.length === 0) return;
+    setBusyLabel("Building edited PDF...");
+    setStatusBanner(null);
+
+    try {
+      let outBytes = await buildEditedPdf(getSourceBytesMap(), pages, {
+        useObjectStreams: true,
+      });
+
+      const hasRedactions = pages.some((p) =>
+        p.annotations.some((a) => a.kind === "redact")
+      );
+      if (flattenRedactions && hasRedactions) {
+        setBusyLabel("Burning in redactions into flat secure pages...");
+        const tempProxy = await loadPdfDocumentProxy(outBytes);
+        const rasterPages = [];
+        for (let i = 0; i < tempProxy.numPages; i++) {
+          const r = await renderPdfPageToBlob(tempProxy, i, {
+            scale: 2.0,
+            mimeType: "image/jpeg",
+            quality: 0.9,
+          });
+          rasterPages.push({
+            jpegBytes: new Uint8Array(await r.blob.arrayBuffer()),
+            widthPt: r.widthPt,
+            heightPt: r.heightPt,
+          });
+        }
+        outBytes = await buildRasterizedPdf(rasterPages);
+      }
+
+      const blob = new Blob([new Uint8Array(outBytes)], {
+        type: "application/pdf",
+      });
+      triggerDownload(blob, "zeroframes_edited.pdf");
+      setStatusBanner({
+        tone: "success",
+        text: `Exported ${pages.length}-page PDF (${formatBytes(blob.size)})`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "PDF export failed",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  // Extract Specific Page Range
+  const handleExtractRange = async () => {
+    if (pages.length === 0) return;
+    try {
+      setBusyLabel("Extracting page range...");
+      const indices = parsePageRanges(rangeInput, pages.length);
+      const selected = indices.map((i) => pages[i]);
+      const outBytes = await buildEditedPdf(getSourceBytesMap(), selected);
+      const blob = new Blob([new Uint8Array(outBytes)], {
+        type: "application/pdf",
+      });
+      triggerDownload(blob, `zeroframes_extracted_${rangeInput.replace(/\s+/g, "")}.pdf`);
+      setStatusBanner({
+        tone: "success",
+        text: `Extracted ${selected.length} page(s) (${formatBytes(blob.size)})`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Range extraction failed",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  // Split Every Page into Individual PDFs (.zip)
+  const handleSplitAllZip = async () => {
+    if (pages.length === 0) return;
+    try {
+      setBusyLabel("Splitting pages into individual PDFs...");
+      const splitFiles = await splitPdfIntoSinglePages(getSourceBytesMap(), pages);
+      const zip = await createBatchZip(
+        splitFiles.map((f) => ({ filename: f.filename, data: f.bytes }))
+      );
+      triggerDownload(zip, "zeroframes_split_pages.zip");
+      setStatusBanner({
+        tone: "success",
+        text: `Exported ${splitFiles.length} split PDFs as .zip (${formatBytes(zip.size)})`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Split failed",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  // Compress PDF
+  const handleCompressPdf = async () => {
+    if (pages.length === 0) return;
+    setBusyLabel("Compressing PDF...");
+    try {
+      let compressedBytes: Uint8Array;
+      if (compressLevel === "lossless") {
+        compressedBytes = await buildEditedPdf(getSourceBytesMap(), pages, {
+          stripMetadata: true,
+          useObjectStreams: true,
+        });
+      } else {
+        const baseBytes = await buildEditedPdf(getSourceBytesMap(), pages);
+        const proxy = await loadPdfDocumentProxy(baseBytes);
+        const scale = compressLevel === "medium" ? 1.35 : 0.95;
+        const quality = compressLevel === "medium" ? 0.72 : 0.5;
+        const rasterPages = [];
+        for (let i = 0; i < proxy.numPages; i++) {
+          const r = await renderPdfPageToBlob(proxy, i, {
+            scale,
+            mimeType: "image/jpeg",
+            quality,
+          });
+          rasterPages.push({
+            jpegBytes: new Uint8Array(await r.blob.arrayBuffer()),
+            widthPt: r.widthPt,
+            heightPt: r.heightPt,
+          });
+        }
+        compressedBytes = await buildRasterizedPdf(rasterPages);
+      }
+
+      const blob = new Blob([new Uint8Array(compressedBytes)], {
+        type: "application/pdf",
+      });
+      const delta = computeSizeDelta(totalInputBytes, blob.size);
+      triggerDownload(blob, "zeroframes_compressed.pdf");
+      setStatusBanner({
+        tone: "success",
+        text: `Compressed PDF: ${formatBytes(totalInputBytes)} → ${formatBytes(blob.size)} (${delta.label})`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Compression failed",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  // PDF -> Images (PNG / JPG)
+  const handleExportPdfToImages = async () => {
+    if (pages.length === 0) return;
+    setBusyLabel(`Rendering ${pages.length} page(s) to ${pdfToImgFormat.toUpperCase()}...`);
+    try {
+      const editedBytes = await buildEditedPdf(getSourceBytesMap(), pages);
+      const proxy = await loadPdfDocumentProxy(editedBytes);
+      const mime = pdfToImgFormat === "png" ? "image/png" : "image/jpeg";
+      const ext = pdfToImgFormat === "png" ? "png" : "jpg";
+
+      if (proxy.numPages === 1) {
+        const single = await renderPdfPageToBlob(proxy, 0, {
+          scale: pdfToImgScale,
+          mimeType: mime,
+          quality: 0.92,
+        });
+        triggerDownload(single.blob, `page_001.${ext}`);
+      } else {
+        const entries = [];
+        for (let i = 0; i < proxy.numPages; i++) {
+          const r = await renderPdfPageToBlob(proxy, i, {
+            scale: pdfToImgScale,
+            mimeType: mime,
+            quality: 0.92,
+          });
+          entries.push({
+            filename: `page_${String(i + 1).padStart(3, "0")}.${ext}`,
+            data: r.blob,
+          });
+        }
+        const zip = await createBatchZip(entries);
+        triggerDownload(zip, `zeroframes_pdf_images_${ext}.zip`);
+      }
+
+      setStatusBanner({
+        tone: "success",
+        text: `Exported ${proxy.numPages} high-DPI ${ext.toUpperCase()} image(s).`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "PDF to Image export failed",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  // Images -> PDF Export
+  const handleBuildImagesToPdf = async () => {
+    if (imgCards.length === 0) return;
+    setBusyLabel("Assembling multi-page PDF from images...");
+    try {
+      const inputs = [];
+      for (const card of imgCards) {
+        const norm = await normalizeImageFileForPdf(card.file);
+        inputs.push({ bytes: norm.bytes, mimeType: norm.mimeType });
+      }
+      const pdfBytes = await convertImagesToPdf(inputs, {
+        pageSize: imgPageSize,
+        orientation: imgOrientation,
+        marginPt: imgMarginPt,
+      });
+      const blob = new Blob([new Uint8Array(pdfBytes)], {
+        type: "application/pdf",
+      });
+      triggerDownload(blob, "zeroframes_images_to_pdf.pdf");
+      setStatusBanner({
+        tone: "success",
+        text: `Created ${imgCards.length}-page PDF (${formatBytes(blob.size)})`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Images to PDF failed",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const selectedAnnotation =
+    currentPage?.annotations.find((a) => a.id === selectedAnnId) ?? null;
+
   return (
-    <div className="rounded-2xl border border-neutral-800 bg-neutral-900/60 p-8 text-center text-neutral-400">
-      Complete PDF Editor Workspace Ready
+    <div className="space-y-5">
+      {/* Top Mode Toggle + Busy / Status Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setWorkspaceMode("editor")}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+              workspaceMode === "editor"
+                ? "bg-amber-500 text-neutral-950 shadow"
+                : "text-neutral-400 hover:text-white"
+            }`}
+          >
+            <FileText className="w-4 h-4" />
+            PDF Viewer, Editor & Page Manager
+          </button>
+          <button
+            onClick={() => setWorkspaceMode("images-to-pdf")}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+              workspaceMode === "images-to-pdf"
+                ? "bg-amber-500 text-neutral-950 shadow"
+                : "text-neutral-400 hover:text-white"
+            }`}
+          >
+            <Images className="w-4 h-4" />
+            Images → PDF Builder
+          </button>
+        </div>
+
+        {busyLabel && (
+          <span className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-mono flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            {busyLabel}
+          </span>
+        )}
+
+        {!busyLabel && statusBanner && (
+          <span
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono border ${
+              statusBanner.tone === "success"
+                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                : "bg-red-500/15 border-red-500/30 text-red-300"
+            }`}
+          >
+            {statusBanner.text}
+          </span>
+        )}
+      </div>
+
+      {/* MODE 2: Images -> PDF Builder */}
+      {workspaceMode === "images-to-pdf" ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-4">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
+              Document Layout
+            </h2>
+
+            <div className="space-y-2">
+              <label className="text-xs text-neutral-400 block">Page Size</label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "a4", label: "A4" },
+                    { id: "letter", label: "US Letter" },
+                    { id: "fit", label: "Fit Image" },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => setImgPageSize(s.id)}
+                    className={`py-2 rounded-lg text-xs font-mono border ${
+                      imgPageSize === s.id
+                        ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                        : "bg-neutral-950 border-neutral-800 text-neutral-400"
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {imgPageSize !== "fit" && (
+              <div className="space-y-2">
+                <label className="text-xs text-neutral-400 block">
+                  Orientation
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(["portrait", "landscape"] as const).map((o) => (
+                    <button
+                      key={o}
+                      onClick={() => setImgOrientation(o)}
+                      className={`py-2 rounded-lg text-xs font-mono capitalize border ${
+                        imgOrientation === o
+                          ? "bg-neutral-800 border-neutral-600 text-white"
+                          : "bg-neutral-950 border-neutral-800 text-neutral-400"
+                      }`}
+                    >
+                      {o}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-neutral-400">Page Margin</span>
+                <span className="font-mono text-amber-300">{imgMarginPt} pt</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={72}
+                step={8}
+                value={imgMarginPt}
+                onChange={(e) => setImgMarginPt(Number(e.target.value))}
+                className="w-full accent-amber-500"
+              />
+            </div>
+
+            <button
+              onClick={handleBuildImagesToPdf}
+              disabled={imgCards.length === 0 || Boolean(busyLabel)}
+              className="w-full py-3 rounded-xl font-semibold text-sm bg-gradient-to-r from-amber-500 to-orange-500 text-neutral-950 hover:from-amber-400 hover:to-orange-400 disabled:opacity-40 flex items-center justify-center gap-2"
+            >
+              <Download className="w-4 h-4" />
+              Export {imgCards.length || ""} Image{imgCards.length === 1 ? "" : "s"} as PDF
+            </button>
+          </div>
+
+          <div className="lg:col-span-8 space-y-4">
+            <DropzoneCard
+              onFilesAccepted={(files) => {
+                const next = files.map((f) => ({
+                  id: uid("imgpdf"),
+                  file: f,
+                  previewUrl: createUrl(f),
+                }));
+                setImgCards((prev) => [...prev, ...next]);
+              }}
+              accept={{
+                "image/png": [".png"],
+                "image/jpeg": [".jpg", ".jpeg"],
+                "image/webp": [".webp"],
+              }}
+              multiple
+              compact={imgCards.length > 0}
+              accent="amber"
+              title="Drop images to compile into a multi-page PDF"
+              subtitle="Supports PNG, JPEG, and WebP with custom A4/Letter/Fit sizing"
+              formatBadges={["PNG", "JPG", "WEBP"]}
+            />
+
+            {imgCards.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                {imgCards.map((card, i) => (
+                  <div
+                    key={card.id}
+                    className="bg-neutral-900 border border-neutral-800 rounded-xl p-2.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-xs font-mono text-neutral-400">
+                      <span>Page {i + 1}</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => {
+                            if (i === 0) return;
+                            setImgCards((prev) => {
+                              const c = [...prev];
+                              [c[i - 1], c[i]] = [c[i], c[i - 1]];
+                              return c;
+                            });
+                          }}
+                          disabled={i === 0}
+                          className="p-0.5 hover:text-white disabled:opacity-30"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (i === imgCards.length - 1) return;
+                            setImgCards((prev) => {
+                              const c = [...prev];
+                              [c[i + 1], c[i]] = [c[i], c[i + 1]];
+                              return c;
+                            });
+                          }}
+                          disabled={i === imgCards.length - 1}
+                          className="p-0.5 hover:text-white disabled:opacity-30"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => {
+                            revokeUrl(card.previewUrl);
+                            setImgCards((prev) =>
+                              prev.filter((x) => x.id !== card.id)
+                            );
+                          }}
+                          className="p-0.5 text-neutral-500 hover:text-red-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={card.previewUrl}
+                      alt={card.file.name}
+                      className="w-full h-32 object-contain bg-neutral-950 rounded-lg"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : pages.length === 0 ? (
+        /* Empty PDF Editor Dropzone */
+        <DropzoneCard
+          onFilesAccepted={handlePdfFilesAccepted}
+          accept={{ "application/pdf": [".pdf"] }}
+          multiple
+          accent="amber"
+          title="Drop one or multiple PDFs to edit, merge, sign, or split"
+          subtitle="Drop multiple PDFs together to merge them instantly into a single interactive page timeline"
+          formatBadges={[
+            "PDF VIEWER",
+            "MERGE",
+            "SPLIT",
+            "ANNOTATE",
+            "SIGN",
+            "REDACT",
+            "COMPRESS",
+          ]}
+        />
+      ) : (
+        /* Active Full PDF Studio Workspace */
+        <div className="space-y-4">
+          {/* Top Annotation & Page Action Toolbar */}
+          <div className="bg-neutral-900/95 border border-neutral-800 rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "select", label: "Select / Move", icon: MousePointer },
+                  { id: "text", label: "Add Text", icon: Type },
+                  { id: "draw", label: "Draw Ink", icon: PenTool },
+                  { id: "highlight", label: "Highlight", icon: Highlighter },
+                  { id: "redact", label: "Redact", icon: EyeOff },
+                ] as const
+              ).map((t) => {
+                const Icon = t.icon;
+                const active = tool === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => setTool(t.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all ${
+                      active
+                        ? "bg-amber-500 text-neutral-950 font-semibold"
+                        : "text-neutral-300 hover:bg-neutral-800"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {t.label}
+                  </button>
+                );
+              })}
+
+              {/* Insert Image Button */}
+              <label className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-300 hover:bg-neutral-800 flex items-center gap-1.5 cursor-pointer">
+                <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                Insert Image
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleInsertImageOverlay}
+                  className="hidden"
+                />
+              </label>
+
+              {/* Signature Button */}
+              <button
+                onClick={() => setShowSignatureModal(true)}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-300 hover:bg-neutral-800 flex items-center gap-1.5"
+              >
+                <FileSignature className="w-3.5 h-3.5 text-amber-400" />
+                Sign
+              </button>
+
+              <button
+                onClick={undoLastAnnotation}
+                disabled={!currentPage || currentPage.annotations.length === 0}
+                title="Undo last overlay on current page"
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 disabled:opacity-30"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Right Toolbar: Merge PDF + Zoom + Clear */}
+            <div className="flex items-center gap-1.5">
+              <label className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-neutral-800 text-amber-300 border border-amber-500/30 hover:bg-neutral-700 flex items-center gap-1.5 cursor-pointer">
+                <FilePlus2 className="w-3.5 h-3.5" />
+                Merge PDF
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  multiple
+                  onChange={(e) => {
+                    const list = e.target.files
+                      ? Array.from(e.target.files)
+                      : [];
+                    e.target.value = "";
+                    handlePdfFilesAccepted(list);
+                  }}
+                  className="hidden"
+                />
+              </label>
+
+              <div className="flex items-center bg-neutral-950 border border-neutral-800 rounded-lg px-1">
+                <button
+                  onClick={() => setZoom((z) => Math.max(60, z - 15))}
+                  className="p-1.5 text-neutral-400 hover:text-white"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-[11px] font-mono px-1.5 text-neutral-300">
+                  {zoom}%
+                </span>
+                <button
+                  onClick={() => setZoom((z) => Math.min(180, z + 15))}
+                  className="p-1.5 text-neutral-400 hover:text-white"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <button
+                onClick={() => {
+                  sourceDocsRef.current.clear();
+                  revokeAll();
+                  setPages([]);
+                  setThumbUrls({});
+                  setMainPageUrl(null);
+                  setSelectedPageIdx(0);
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs text-neutral-400 hover:text-red-400 hover:bg-neutral-800"
+              >
+                Close PDF
+              </button>
+            </div>
+          </div>
+
+          {/* Contextual Tool Property Strip (Text / Draw / Highlight / Selected Overlay) */}
+          {(tool === "text" ||
+            tool === "draw" ||
+            tool === "highlight" ||
+            selectedAnnotation) && (
+            <div className="bg-neutral-900/80 border border-neutral-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              {(tool === "text" || selectedAnnotation?.kind === "text") && (
+                <div className="flex flex-wrap items-center gap-3">
+                  {selectedAnnotation?.kind === "text" && (
+                    <input
+                      type="text"
+                      value={selectedAnnotation.text}
+                      onChange={(e) =>
+                        updateCurrentAnnotation(selectedAnnotation.id, (a) =>
+                          a.kind === "text" ? { ...a, text: e.target.value } : a
+                        )
+                      }
+                      className="bg-neutral-950 border border-neutral-700 rounded-lg px-2.5 py-1 text-xs text-white w-56"
+                    />
+                  )}
+                  <select
+                    value={
+                      selectedAnnotation?.kind === "text"
+                        ? selectedAnnotation.fontFamily
+                        : fontFamily
+                    }
+                    onChange={(e) => {
+                      const fam = e.target.value as PdfFontFamily;
+                      setFontFamily(fam);
+                      if (selectedAnnotation?.kind === "text") {
+                        updateCurrentAnnotation(selectedAnnotation.id, (a) =>
+                          a.kind === "text" ? { ...a, fontFamily: fam } : a
+                        );
+                      }
+                    }}
+                    className="bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 text-xs"
+                  >
+                    <option value="helvetica">Helvetica (Sans)</option>
+                    <option value="times">Times Roman (Serif)</option>
+                    <option value="courier">Courier (Mono)</option>
+                  </select>
+
+                  <input
+                    type="number"
+                    min={8}
+                    max={72}
+                    value={
+                      selectedAnnotation?.kind === "text"
+                        ? selectedAnnotation.fontSize
+                        : fontSize
+                    }
+                    onChange={(e) => {
+                      const sz = Math.max(8, Number(e.target.value));
+                      setFontSize(sz);
+                      if (selectedAnnotation?.kind === "text") {
+                        updateCurrentAnnotation(selectedAnnotation.id, (a) =>
+                          a.kind === "text" ? { ...a, fontSize: sz } : a
+                        );
+                      }
+                    }}
+                    className="w-16 bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 font-mono"
+                  />
+
+                  <button
+                    onClick={() => {
+                      const next =
+                        selectedAnnotation?.kind === "text"
+                          ? !selectedAnnotation.bold
+                          : !fontBold;
+                      setFontBold(next);
+                      if (selectedAnnotation?.kind === "text") {
+                        updateCurrentAnnotation(selectedAnnotation.id, (a) =>
+                          a.kind === "text" ? { ...a, bold: next } : a
+                        );
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded font-bold border ${
+                      (
+                        selectedAnnotation?.kind === "text"
+                          ? selectedAnnotation.bold
+                          : fontBold
+                      )
+                        ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                        : "bg-neutral-950 border-neutral-800 text-neutral-400"
+                    }`}
+                  >
+                    B
+                  </button>
+
+                  <input
+                    type="color"
+                    value={
+                      selectedAnnotation?.kind === "text"
+                        ? selectedAnnotation.color
+                        : textColor
+                    }
+                    onChange={(e) => {
+                      setTextColor(e.target.value);
+                      if (selectedAnnotation?.kind === "text") {
+                        updateCurrentAnnotation(selectedAnnotation.id, (a) =>
+                          a.kind === "text"
+                            ? { ...a, color: e.target.value }
+                            : a
+                        );
+                      }
+                    }}
+                    className="w-7 h-7 rounded cursor-pointer bg-transparent"
+                  />
+                </div>
+              )}
+
+              {tool === "draw" && (
+                <div className="flex items-center gap-3">
+                  <span className="text-neutral-400">Pen Color</span>
+                  <input
+                    type="color"
+                    value={drawColor}
+                    onChange={(e) => setDrawColor(e.target.value)}
+                    className="w-7 h-7 rounded cursor-pointer bg-transparent"
+                  />
+                  <span className="text-neutral-400">Thickness</span>
+                  <input
+                    type="range"
+                    min={1}
+                    max={12}
+                    value={strokeWidth}
+                    onChange={(e) => setStrokeWidth(Number(e.target.value))}
+                    className="w-28 accent-amber-500"
+                  />
+                </div>
+              )}
+
+              {tool === "highlight" && (
+                <div className="flex items-center gap-2">
+                  <span className="text-neutral-400">Highlighter Swatch:</span>
+                  {["#facc15", "#4ade80", "#38bdf8", "#f472b6"].map((sw) => (
+                    <button
+                      key={sw}
+                      onClick={() => setHighlightColor(sw)}
+                      className={`w-6 h-6 rounded-full border-2 ${
+                        highlightColor === sw
+                          ? "border-white scale-110"
+                          : "border-neutral-700"
+                      }`}
+                      style={{ backgroundColor: sw }}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {(selectedAnnotation?.kind === "image" ||
+                selectedAnnotation?.kind === "signature") && (
+                <div className="flex items-center gap-3">
+                  <span className="text-neutral-400">Overlay Size:</span>
+                  <input
+                    type="range"
+                    min={8}
+                    max={85}
+                    value={Math.round(selectedAnnotation.nw * 100)}
+                    onChange={(e) => {
+                      const nextW = Number(e.target.value) / 100;
+                      const ratio =
+                        selectedAnnotation.nh /
+                        Math.max(0.02, selectedAnnotation.nw);
+                      updateCurrentAnnotation(selectedAnnotation.id, (a) =>
+                        a.kind === "image" || a.kind === "signature"
+                          ? { ...a, nw: nextW, nh: Math.min(0.95, nextW * ratio) }
+                          : a
+                      );
+                    }}
+                    className="w-36 accent-amber-500"
+                  />
+                </div>
+              )}
+
+              {selectedAnnotation && (
+                <button
+                  onClick={() => removeAnnotation(selectedAnnotation.id)}
+                  className="px-2.5 py-1 rounded-lg bg-red-500/15 border border-red-500/30 text-red-300 hover:bg-red-500/25 flex items-center gap-1 ml-auto"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete Selected Overlay
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 3-Column Studio Layout: Thumbnails | Interactive Page Canvas | Export & Page Tools */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left Thumbnail Sidebar (Drag-and-Drop Reorder, Rotate, Delete) */}
+            <div className="lg:col-span-3 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-3 max-h-[72vh] overflow-y-auto space-y-2.5">
+              <div className="flex items-center justify-between px-1 pb-1 border-b border-neutral-800 text-xs font-mono text-neutral-400">
+                <span>PAGES ({pages.length})</span>
+                <span>Drag to reorder</span>
+              </div>
+
+              {pages.map((p, idx) => {
+                const isSelected = idx === selectedPageIdx;
+                return (
+                  <div
+                    key={p.id}
+                    draggable
+                    onDragStart={() => setDragPageIdx(idx)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragPageIdx !== null && dragPageIdx !== idx) {
+                        movePage(dragPageIdx, idx);
+                      }
+                      setDragPageIdx(null);
+                    }}
+                    onClick={() => setSelectedPageIdx(idx)}
+                    className={`rounded-xl p-2 border transition-all cursor-pointer ${
+                      isSelected
+                        ? "bg-neutral-800/90 border-amber-500/70 shadow"
+                        : "bg-neutral-950/70 border-neutral-800 hover:border-neutral-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400 mb-1.5">
+                      <span className="flex items-center gap-1 text-neutral-200 font-semibold">
+                        <GripVertical className="w-3.5 h-3.5 text-neutral-600" />
+                        Page {idx + 1}
+                      </span>
+                      <div
+                        className="flex items-center gap-0.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          onClick={() => rotatePage(idx, -90)}
+                          title="Rotate 90° CCW"
+                          className="p-1 rounded hover:bg-neutral-700 hover:text-white"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={() => rotatePage(idx, 90)}
+                          title="Rotate 90° CW"
+                          className="p-1 rounded hover:bg-neutral-700 hover:text-white"
+                        >
+                          <RotateCw className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={() => deletePage(idx)}
+                          title="Delete page"
+                          className="p-1 rounded hover:bg-red-500/20 text-neutral-500 hover:text-red-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {thumbUrls[p.id] && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={thumbUrls[p.id]}
+                        alt={`Page ${idx + 1}`}
+                        className="w-full h-36 object-contain bg-neutral-900 rounded border border-neutral-800"
+                      />
+                    )}
+
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-neutral-500 truncate">
+                      <span className="truncate">{p.sourceDocName}</span>
+                      {p.annotations.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono">
+                          {p.annotations.length} edit
+                          {p.annotations.length > 1 ? "s" : ""}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Center Interactive WYSIWYG Page Canvas */}
+            <div className="lg:col-span-6 bg-neutral-950 border border-neutral-800 rounded-2xl p-4 max-h-[72vh] overflow-auto flex justify-center items-start">
+              {mainPageUrl && currentPage ? (
+                <div
+                  ref={pageContainerRef}
+                  onMouseDown={handleOverlayMouseDown}
+                  onMouseMove={handleOverlayMouseMove}
+                  onMouseUp={handleOverlayMouseUp}
+                  style={{ width: `${zoom}%`, maxWidth: "820px" }}
+                  className={`relative select-none shadow-2xl border border-neutral-700 bg-white ${
+                    tool === "text"
+                      ? "cursor-text"
+                      : tool === "select"
+                        ? "cursor-default"
+                        : "cursor-crosshair"
+                  }`}
+                >
+                  {/* Base Rendered PDF Page */}
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={mainPageUrl}
+                    alt="Active PDF Page"
+                    draggable={false}
+                    className="w-full h-auto block pointer-events-none"
+                  />
+
+                  {/* SVG Layer for Freehand Ink Drawings */}
+                  <svg
+                    viewBox="0 0 1000 1000"
+                    preserveAspectRatio="none"
+                    className="absolute inset-0 w-full h-full pointer-events-none"
+                  >
+                    {currentPage.annotations
+                      .filter((a) => a.kind === "draw")
+                      .map((ann) => (
+                        <polyline
+                          key={ann.id}
+                          fill="none"
+                          stroke={ann.color}
+                          strokeWidth={ann.strokeWidth * 2}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          points={ann.points
+                            .map((pt) => `${pt.nx * 1000},${pt.ny * 1000}`)
+                            .join(" ")}
+                        />
+                      ))}
+                    {draftStroke.length > 1 && (
+                      <polyline
+                        fill="none"
+                        stroke={drawColor}
+                        strokeWidth={strokeWidth * 2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={draftStroke
+                          .map((pt) => `${pt.nx * 1000},${pt.ny * 1000}`)
+                          .join(" ")}
+                      />
+                    )}
+                  </svg>
+
+                  {/* Interactive Box / Text / Image / Signature Overlays */}
+                  {currentPage.annotations.map((ann) => {
+                    if (ann.kind === "draw") return null;
+                    const isSel = ann.id === selectedAnnId;
+
+                    if (ann.kind === "highlight" || ann.kind === "redact") {
+                      return (
+                        <div
+                          key={ann.id}
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                            setSelectedAnnId(ann.id);
+                            const { nx, ny } = getNormCoords(
+                              e.clientX,
+                              e.clientY
+                            );
+                            setDraggingAnn({
+                              id: ann.id,
+                              offsetX: nx - ann.nx,
+                              offsetY: ny - ann.ny,
+                            });
+                          }}
+                          style={{
+                            left: `${ann.nx * 100}%`,
+                            top: `${ann.ny * 100}%`,
+                            width: `${ann.nw * 100}%`,
+                            height: `${ann.nh * 100}%`,
+                            backgroundColor:
+                              ann.kind === "redact" ? "#000000" : ann.color,
+                            opacity: ann.kind === "redact" ? 1 : 0.36,
+                          }}
+                          className={`absolute cursor-move ${
+                            isSel ? "ring-2 ring-amber-400" : ""
+                          } ${
+                            ann.kind === "redact"
+                              ? "border border-red-500/70"
+                              : ""
+                          }`}
+                        />
+                      );
+                    }
+
+                    if (ann.kind === "text") {
+                      return (
+                        <div
+                          key={ann.id}
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                            setSelectedAnnId(ann.id);
+                            const { nx, ny } = getNormCoords(
+                              e.clientX,
+                              e.clientY
+                            );
+                            setDraggingAnn({
+                              id: ann.id,
+                              offsetX: nx - ann.nx,
+                              offsetY: ny - ann.ny,
+                            });
+                          }}
+                          style={{
+                            left: `${ann.nx * 100}%`,
+                            top: `${ann.ny * 100}%`,
+                            color: ann.color,
+                            fontSize: `${Math.max(10, ann.fontSize * (zoom / 100))}px`,
+                            fontWeight: ann.bold ? 700 : 400,
+                            fontFamily:
+                              ann.fontFamily === "times"
+                                ? "Georgia, serif"
+                                : ann.fontFamily === "courier"
+                                  ? "monospace"
+                                  : "sans-serif",
+                          }}
+                          className={`absolute cursor-move whitespace-pre px-1 rounded ${
+                            isSel
+                              ? "ring-2 ring-amber-500 bg-amber-500/10"
+                              : "hover:ring-1 hover:ring-blue-400"
+                          }`}
+                        >
+                          {ann.text}
+                        </div>
+                      );
+                    }
+
+                    if (ann.kind === "image" || ann.kind === "signature") {
+                      return (
+                        <div
+                          key={ann.id}
+                          onMouseDown={(e) => {
+                            e.stopPropagation();
+                            setSelectedAnnId(ann.id);
+                            const { nx, ny } = getNormCoords(
+                              e.clientX,
+                              e.clientY
+                            );
+                            setDraggingAnn({
+                              id: ann.id,
+                              offsetX: nx - ann.nx,
+                              offsetY: ny - ann.ny,
+                            });
+                          }}
+                          style={{
+                            left: `${ann.nx * 100}%`,
+                            top: `${ann.ny * 100}%`,
+                            width: `${ann.nw * 100}%`,
+                            height: `${ann.nh * 100}%`,
+                          }}
+                          className={`absolute cursor-move ${
+                            isSel
+                              ? "ring-2 ring-amber-500"
+                              : "hover:ring-1 hover:ring-blue-400"
+                          }`}
+                        >
+                          {ann.previewUrl && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={ann.previewUrl}
+                              alt={ann.kind}
+                              draggable={false}
+                              className="w-full h-full object-contain pointer-events-none"
+                            />
+                          )}
+                        </div>
+                      );
+                    }
+                    return null;
+                  })}
+
+                  {/* Live Draft Box for Highlight / Redact */}
+                  {draftBox && (
+                    <div
+                      style={{
+                        left: `${Math.min(draftBox.startX, draftBox.curX) * 100}%`,
+                        top: `${Math.min(draftBox.startY, draftBox.curY) * 100}%`,
+                        width: `${Math.abs(draftBox.curX - draftBox.startX) * 100}%`,
+                        height: `${Math.abs(draftBox.curY - draftBox.startY) * 100}%`,
+                        backgroundColor:
+                          tool === "redact" ? "#000000" : highlightColor,
+                        opacity: tool === "redact" ? 0.92 : 0.38,
+                      }}
+                      className="absolute border border-dashed border-amber-400 pointer-events-none"
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="py-24 flex items-center gap-2 text-neutral-500">
+                  <Loader2 className="w-5 h-5 animate-spin text-amber-400" />
+                  <span>Rendering crisp PDF page...</span>
+                </div>
+              )}
+            </div>
+
+            {/* Right Export, Split, Compress & Convert Panel */}
+            <div className="lg:col-span-3 space-y-4">
+              {/* 1. Save Edited / Merged PDF */}
+              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                  Export Edited PDF
+                </h3>
+
+                <label className="flex items-start gap-2 text-[11px] text-neutral-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={flattenRedactions}
+                    onChange={(e) => setFlattenRedactions(e.target.checked)}
+                    className="mt-0.5 accent-amber-500 rounded"
+                  />
+                  <span>
+                    Flatten & burn-in redacted pages (destroys selectable text beneath blackout boxes)
+                  </span>
+                </label>
+
+                <button
+                  onClick={handleExportPdf}
+                  disabled={Boolean(busyLabel)}
+                  className="w-full py-2.5 px-3 rounded-xl font-semibold text-xs bg-gradient-to-r from-amber-500 to-orange-500 text-neutral-950 hover:from-amber-400 hover:to-orange-400 transition-all flex items-center justify-center gap-2"
+                >
+                  <Download className="w-4 h-4" />
+                  Download Edited PDF
+                </button>
+              </div>
+
+              {/* 2. Split / Extract Page Ranges */}
+              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
+                  <Scissors className="w-3.5 h-3.5 text-amber-400" />
+                  Split & Extract Pages
+                </h3>
+                <input
+                  type="text"
+                  value={rangeInput}
+                  onChange={(e) => setRangeInput(e.target.value)}
+                  placeholder="e.g. 1-3, 5"
+                  className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={handleExtractRange}
+                    disabled={Boolean(busyLabel)}
+                    className="py-2 px-2 rounded-lg text-[11px] font-medium bg-neutral-800 text-neutral-200 hover:bg-neutral-700"
+                  >
+                    Extract Range
+                  </button>
+                  <button
+                    onClick={handleSplitAllZip}
+                    disabled={Boolean(busyLabel)}
+                    className="py-2 px-2 rounded-lg text-[11px] font-medium bg-neutral-800 text-neutral-200 hover:bg-neutral-700"
+                  >
+                    Split All (.zip)
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Compress PDF */}
+              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
+                  <Minimize2 className="w-3.5 h-3.5 text-emerald-400" />
+                  Compress PDF
+                </h3>
+                <select
+                  value={compressLevel}
+                  onChange={(e) =>
+                    setCompressLevel(
+                      e.target.value as "lossless" | "medium" | "extreme"
+                    )
+                  }
+                  className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs text-neutral-200"
+                >
+                  <option value="lossless">Lossless Stream & Metadata Strip</option>
+                  <option value="medium">Medium Compression (135 DPI)</option>
+                  <option value="extreme">Extreme Shrink (96 DPI)</option>
+                </select>
+                <button
+                  onClick={handleCompressPdf}
+                  disabled={Boolean(busyLabel)}
+                  className="w-full py-2 rounded-lg text-xs font-medium bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30"
+                >
+                  Compress & Download
+                </button>
+              </div>
+
+              {/* 4. PDF -> Images (PNG / JPG) */}
+              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
+                  <Images className="w-3.5 h-3.5 text-blue-400" />
+                  PDF → Images
+                </h3>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={pdfToImgFormat}
+                    onChange={(e) =>
+                      setPdfToImgFormat(e.target.value as "png" | "jpeg")
+                    }
+                    className="bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs font-mono"
+                  >
+                    <option value="png">PNG</option>
+                    <option value="jpeg">JPG</option>
+                  </select>
+                  <select
+                    value={pdfToImgScale}
+                    onChange={(e) => setPdfToImgScale(Number(e.target.value))}
+                    className="bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs font-mono"
+                  >
+                    <option value={1}>1x (72 DPI)</option>
+                    <option value={2}>2x (144 DPI)</option>
+                    <option value={3}>3x (216 DPI)</option>
+                  </select>
+                </div>
+                <button
+                  onClick={handleExportPdfToImages}
+                  disabled={Boolean(busyLabel)}
+                  className="w-full py-2 rounded-lg text-xs font-medium bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30"
+                >
+                  Export Pages as {pdfToImgFormat.toUpperCase()}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSignatureModal && (
+        <SignatureModal
+          onClose={() => setShowSignatureModal(false)}
+          onConfirm={handleConfirmSignature}
+        />
+      )}
     </div>
   );
 }

@@ -1,0 +1,453 @@
+import {
+  degrees,
+  PDFDocument,
+  rgb,
+  StandardFonts,
+  LineCapStyle,
+} from "pdf-lib";
+
+export type PdfFontFamily = "helvetica" | "times" | "courier";
+
+export interface PdfTextAnnotation {
+  id: string;
+  kind: "text";
+  nx: number; // 0..1 from left of visual page
+  ny: number; // 0..1 from top of visual page
+  text: string;
+  fontSize: number; // in PDF points at 1x
+  fontFamily: PdfFontFamily;
+  bold?: boolean;
+  color: string; // hex e.g. "#10b981"
+}
+
+export interface PdfBoxAnnotation {
+  id: string;
+  kind: "highlight" | "redact";
+  nx: number;
+  ny: number;
+  nw: number;
+  nh: number;
+  color: string; // hex
+}
+
+export interface PdfStrokePoint {
+  nx: number;
+  ny: number;
+}
+
+export interface PdfDrawAnnotation {
+  id: string;
+  kind: "draw";
+  points: PdfStrokePoint[];
+  color: string;
+  strokeWidth: number;
+}
+
+export interface PdfImageAnnotation {
+  id: string;
+  kind: "image" | "signature";
+  nx: number;
+  ny: number;
+  nw: number;
+  nh: number;
+  imageBytes: Uint8Array;
+  mimeType: "image/png" | "image/jpeg";
+  previewUrl?: string;
+}
+
+export type PdfAnnotation =
+  | PdfTextAnnotation
+  | PdfBoxAnnotation
+  | PdfDrawAnnotation
+  | PdfImageAnnotation;
+
+export interface EditablePdfPage {
+  id: string;
+  sourceDocId: string;
+  sourceDocName: string;
+  sourcePageIndex: number; // 0-based index in sourceDoc
+  addedRotation: number; // 0 | 90 | 180 | 270 clockwise
+  annotations: PdfAnnotation[];
+}
+
+export function hexToRgbNormalized(hex: string): {
+  r: number;
+  g: number;
+  b: number;
+} {
+  const clean = hex.replace(/^#/, "");
+  const full =
+    clean.length === 3
+      ? clean
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : clean.padEnd(6, "0");
+  const num = parseInt(full.slice(0, 6), 16);
+  if (Number.isNaN(num)) return { r: 0, g: 0, b: 0 };
+  return {
+    r: ((num >> 16) & 255) / 255,
+    g: ((num >> 8) & 255) / 255,
+    b: (num & 255) / 255,
+  };
+}
+
+/**
+ * Parses human-friendly 1-based page ranges like "1-3, 5, 8-10" into 0-based indices.
+ */
+export function parsePageRanges(rangeInput: string, totalPages: number): number[] {
+  if (totalPages <= 0) return [];
+  const trimmed = rangeInput.trim();
+  if (!trimmed) {
+    throw new Error("Enter at least one page or range (e.g. 1-3, 5)");
+  }
+
+  const result: number[] = [];
+  const seen = new Set<number>();
+  const parts = trimmed.split(",").map((s) => s.trim()).filter(Boolean);
+
+  for (const part of parts) {
+    if (part.includes("-")) {
+      const [startStr, endStr] = part.split("-").map((s) => s.trim());
+      const start = Number(startStr);
+      const end = Number(endStr);
+      if (
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 1 ||
+        end < start ||
+        end > totalPages
+      ) {
+        throw new Error(
+          `Invalid range "${part}" (valid pages: 1 to ${totalPages})`
+        );
+      }
+      for (let p = start; p <= end; p++) {
+        const idx = p - 1;
+        if (!seen.has(idx)) {
+          seen.add(idx);
+          result.push(idx);
+        }
+      }
+    } else {
+      const p = Number(part);
+      if (!Number.isInteger(p) || p < 1 || p > totalPages) {
+        throw new Error(
+          `Invalid page "${part}" (valid pages: 1 to ${totalPages})`
+        );
+      }
+      const idx = p - 1;
+      if (!seen.has(idx)) {
+        seen.add(idx);
+        result.push(idx);
+      }
+    }
+  }
+
+  return result;
+}
+
+export interface BuildPdfOptions {
+  stripMetadata?: boolean;
+  useObjectStreams?: boolean;
+}
+
+/**
+ * Assembles a lossless edited PDF from multiple source PDFs, applying page merges,
+ * splits, reordering, rotations, text, highlights, freehand drawings, images,
+ * digital signatures, and redactions.
+ */
+export async function buildEditedPdf(
+  sourceDocs: Map<string, Uint8Array>,
+  pages: EditablePdfPage[],
+  options: BuildPdfOptions = {}
+): Promise<Uint8Array> {
+  if (pages.length === 0) {
+    throw new Error("Cannot export an empty PDF with 0 pages");
+  }
+
+  const outDoc = await PDFDocument.create();
+
+  // Cache parsed source PDFDocuments so multi-page copy is O(1) per document
+  const loadedSources = new Map<string, PDFDocument>();
+  for (const [id, bytes] of sourceDocs.entries()) {
+    loadedSources.set(
+      id,
+      await PDFDocument.load(bytes, { ignoreEncryption: true })
+    );
+  }
+
+  // Lazy font cache
+  const fontCache = new Map<string, Awaited<ReturnType<PDFDocument["embedFont"]>>>();
+  const getFont = async (family: PdfFontFamily, bold = false) => {
+    const key = `${family}_${bold ? "b" : "r"}`;
+    const cached = fontCache.get(key);
+    if (cached) return cached;
+    const std =
+      family === "times"
+        ? bold
+          ? StandardFonts.TimesRomanBold
+          : StandardFonts.TimesRoman
+        : family === "courier"
+          ? bold
+            ? StandardFonts.CourierBold
+            : StandardFonts.Courier
+          : bold
+            ? StandardFonts.HelveticaBold
+            : StandardFonts.Helvetica;
+    const embedded = await outDoc.embedFont(std);
+    fontCache.set(key, embedded);
+    return embedded;
+  };
+
+  for (const pageSpec of pages) {
+    const srcDoc = loadedSources.get(pageSpec.sourceDocId);
+    const srcBytes = sourceDocs.get(pageSpec.sourceDocId);
+    if (!srcDoc || !srcBytes) {
+      throw new Error(`Missing source PDF buffer for ${pageSpec.sourceDocName}`);
+    }
+
+    const srcPage = srcDoc.getPage(pageSpec.sourcePageIndex);
+    const origRot = ((srcPage.getRotation().angle % 360) + 360) % 360;
+    const addedRot = (((pageSpec.addedRotation || 0) % 360) + 360) % 360;
+    const totalRot = (origRot + addedRot) % 360;
+
+    const { width: rawW, height: rawH } = srcPage.getSize();
+    const isSwapped = totalRot === 90 || totalRot === 270;
+    const visualW = isSwapped ? rawH : rawW;
+    const visualH = isSwapped ? rawW : rawH;
+
+    let targetPage;
+
+    if (totalRot !== 0 && pageSpec.annotations.length > 0) {
+      // Normalize rotated page onto an upright PDFPage so overlays never render sideways
+      const [embeddedPage] = await outDoc.embedPdf(srcBytes, [
+        pageSpec.sourcePageIndex,
+      ]);
+      targetPage = outDoc.addPage([visualW, visualH]);
+
+      if (totalRot === 90) {
+        // 90 deg clockwise == -90 deg (270 deg CCW) in pdf-lib
+        targetPage.drawPage(embeddedPage, {
+          x: 0,
+          y: visualH,
+          width: rawW,
+          height: rawH,
+          rotate: degrees(-90),
+        });
+      } else if (totalRot === 180) {
+        targetPage.drawPage(embeddedPage, {
+          x: visualW,
+          y: visualH,
+          width: rawW,
+          height: rawH,
+          rotate: degrees(180),
+        });
+      } else if (totalRot === 270) {
+        targetPage.drawPage(embeddedPage, {
+          x: visualW,
+          y: 0,
+          width: rawW,
+          height: rawH,
+          rotate: degrees(90),
+        });
+      }
+    } else {
+      const [copiedPage] = await outDoc.copyPages(srcDoc, [
+        pageSpec.sourcePageIndex,
+      ]);
+      if (totalRot !== origRot) {
+        copiedPage.setRotation(degrees(totalRot));
+      }
+      targetPage = outDoc.addPage(copiedPage);
+    }
+
+    const pageW = targetPage.getWidth();
+    const pageH = targetPage.getHeight();
+
+    // Render annotations in layer order
+    for (const ann of pageSpec.annotations) {
+      if (ann.kind === "highlight" || ann.kind === "redact") {
+        const c =
+          ann.kind === "redact"
+            ? hexToRgbNormalized(ann.color || "#000000")
+            : hexToRgbNormalized(ann.color || "#facc15");
+        const w = Math.max(2, ann.nw * pageW);
+        const h = Math.max(2, ann.nh * pageH);
+        const x = ann.nx * pageW;
+        const y = pageH - ann.ny * pageH - h;
+
+        targetPage.drawRectangle({
+          x,
+          y,
+          width: w,
+          height: h,
+          color: rgb(c.r, c.g, c.b),
+          opacity: ann.kind === "redact" ? 1 : 0.36,
+        });
+      } else if (ann.kind === "draw") {
+        if (ann.points.length < 2) continue;
+        const c = hexToRgbNormalized(ann.color || "#ef4444");
+        for (let i = 1; i < ann.points.length; i++) {
+          const p0 = ann.points[i - 1];
+          const p1 = ann.points[i];
+          targetPage.drawLine({
+            start: { x: p0.nx * pageW, y: pageH - p0.ny * pageH },
+            end: { x: p1.nx * pageW, y: pageH - p1.ny * pageH },
+            thickness: Math.max(0.75, ann.strokeWidth),
+            color: rgb(c.r, c.g, c.b),
+            lineCap: LineCapStyle.Round,
+          });
+        }
+      } else if (ann.kind === "text") {
+        if (!ann.text.trim()) continue;
+        const font = await getFont(ann.fontFamily, ann.bold);
+        const c = hexToRgbNormalized(ann.color || "#111827");
+        const size = Math.max(6, ann.fontSize);
+        const x = ann.nx * pageW;
+        const lines = ann.text.split("\n");
+        lines.forEach((line, lineIdx) => {
+          const y = pageH - ann.ny * pageH - size * (lineIdx + 0.92);
+          targetPage.drawText(line, {
+            x,
+            y,
+            size,
+            font,
+            color: rgb(c.r, c.g, c.b),
+          });
+        });
+      } else if (ann.kind === "image" || ann.kind === "signature") {
+        const embeddedImg =
+          ann.mimeType === "image/jpeg"
+            ? await outDoc.embedJpg(ann.imageBytes)
+            : await outDoc.embedPng(ann.imageBytes);
+        const w = Math.max(8, ann.nw * pageW);
+        const h = Math.max(8, ann.nh * pageH);
+        const x = ann.nx * pageW;
+        const y = pageH - ann.ny * pageH - h;
+        targetPage.drawImage(embeddedImg, { x, y, width: w, height: h });
+      }
+    }
+  }
+
+  if (options.stripMetadata) {
+    outDoc.setTitle("");
+    outDoc.setAuthor("");
+    outDoc.setSubject("");
+    outDoc.setKeywords([]);
+    outDoc.setProducer("Zero Frames");
+    outDoc.setCreator("Zero Frames");
+  }
+
+  return outDoc.save({
+    useObjectStreams: options.useObjectStreams !== false,
+  });
+}
+
+export async function splitPdfIntoSinglePages(
+  sourceDocs: Map<string, Uint8Array>,
+  pages: EditablePdfPage[]
+): Promise<{ filename: string; bytes: Uint8Array }[]> {
+  const results: { filename: string; bytes: Uint8Array }[] = [];
+  for (let i = 0; i < pages.length; i++) {
+    const singleBytes = await buildEditedPdf(sourceDocs, [pages[i]], {
+      useObjectStreams: true,
+    });
+    results.push({
+      filename: `page_${String(i + 1).padStart(3, "0")}.pdf`,
+      bytes: singleBytes,
+    });
+  }
+  return results;
+}
+
+export type PdfPageSizePreset = "fit" | "a4" | "letter";
+
+export interface ImageToPdfInput {
+  bytes: Uint8Array;
+  mimeType: "image/png" | "image/jpeg";
+}
+
+export interface ImagesToPdfOptions {
+  pageSize?: PdfPageSizePreset;
+  orientation?: "portrait" | "landscape";
+  marginPt?: number;
+}
+
+export async function convertImagesToPdf(
+  images: ImageToPdfInput[],
+  options: ImagesToPdfOptions = {}
+): Promise<Uint8Array> {
+  if (images.length === 0) {
+    throw new Error("At least one image is required to build a PDF");
+  }
+
+  const pdfDoc = await PDFDocument.create();
+  const preset = options.pageSize ?? "fit";
+  const landscape = options.orientation === "landscape";
+  const margin = Math.max(0, options.marginPt ?? 0);
+
+  for (const imgInput of images) {
+    const embedded =
+      imgInput.mimeType === "image/jpeg"
+        ? await pdfDoc.embedJpg(imgInput.bytes)
+        : await pdfDoc.embedPng(imgInput.bytes);
+
+    if (preset === "fit") {
+      const pageW = embedded.width + margin * 2;
+      const pageH = embedded.height + margin * 2;
+      const page = pdfDoc.addPage([pageW, pageH]);
+      page.drawImage(embedded, {
+        x: margin,
+        y: margin,
+        width: embedded.width,
+        height: embedded.height,
+      });
+    } else {
+      const baseW = preset === "a4" ? 595.28 : 612;
+      const baseH = preset === "a4" ? 841.89 : 792;
+      const pageW = landscape ? baseH : baseW;
+      const pageH = landscape ? baseW : baseH;
+      const availW = Math.max(36, pageW - margin * 2);
+      const availH = Math.max(36, pageH - margin * 2);
+      const scale = Math.min(availW / embedded.width, availH / embedded.height);
+      const drawW = embedded.width * scale;
+      const drawH = embedded.height * scale;
+      const dx = (pageW - drawW) / 2;
+      const dy = (pageH - drawH) / 2;
+
+      const page = pdfDoc.addPage([pageW, pageH]);
+      page.drawImage(embedded, { x: dx, y: dy, width: drawW, height: drawH });
+    }
+  }
+
+  return pdfDoc.save({ useObjectStreams: true });
+}
+
+export interface RasterizedPageInput {
+  jpegBytes: Uint8Array;
+  widthPt: number;
+  heightPt: number;
+}
+
+/**
+ * Rebuilds a compact PDF from compressed JPEG page bitmaps (also used for
+ * irreversible Burn-In Redaction flattening).
+ */
+export async function buildRasterizedPdf(
+  pages: RasterizedPageInput[]
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  for (const p of pages) {
+    const jpg = await doc.embedJpg(p.jpegBytes);
+    const page = doc.addPage([p.widthPt, p.heightPt]);
+    page.drawImage(jpg, {
+      x: 0,
+      y: 0,
+      width: p.widthPt,
+      height: p.heightPt,
+    });
+  }
+  doc.setProducer("Zero Frames");
+  return doc.save({ useObjectStreams: true });
+}

@@ -93,6 +93,39 @@ export function hexToRgbNormalized(hex: string): {
 }
 
 /**
+ * Normalizes common Unicode punctuation and safely drops characters outside
+ * StandardFonts WinAnsiEncoding so pdf-lib drawText never throws on pasted text.
+ */
+export function sanitizeWinAnsiText(
+  rawText: string,
+  font: { encodeText: (t: string) => unknown }
+): string {
+  const normalized = rawText
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .replace(/[\u201C\u201D\u2033]/g, '"')
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/\u2026/g, "...")
+    .replace(/\u2192/g, "->")
+    .replace(/\u2190/g, "<-")
+    .replace(/\u00A0/g, " ");
+
+  let safe = "";
+  for (const ch of normalized) {
+    if (ch === "\n" || ch === "\r" || ch === "\t") {
+      safe += ch === "\t" ? "    " : ch;
+      continue;
+    }
+    try {
+      font.encodeText(ch);
+      safe += ch;
+    } catch {
+      safe += "?";
+    }
+  }
+  return safe;
+}
+
+/**
  * Parses human-friendly 1-based page ranges like "1-3, 5, 8-10" into 0-based indices.
  */
 export function parsePageRanges(rangeInput: string, totalPages: number): number[] {
@@ -300,12 +333,13 @@ export async function buildEditedPdf(
           });
         }
       } else if (ann.kind === "text") {
-        if (!ann.text.trim()) continue;
+        const safeText = sanitizeWinAnsiText(ann.text, fontCache.get(`${ann.fontFamily}_${ann.bold ? "b" : "r"}`) ?? (await getFont(ann.fontFamily, ann.bold)));
+        if (!safeText.trim()) continue;
         const font = await getFont(ann.fontFamily, ann.bold);
         const c = hexToRgbNormalized(ann.color || "#111827");
         const size = Math.max(6, ann.fontSize);
         const x = ann.nx * pageW;
-        const lines = ann.text.split("\n");
+        const lines = safeText.split(/\r?\n/);
         lines.forEach((line, lineIdx) => {
           const y = pageH - ann.ny * pageH - size * (lineIdx + 0.92);
           targetPage.drawText(line, {
@@ -450,4 +484,37 @@ export async function buildRasterizedPdf(
   }
   doc.setProducer("Zero Frames");
   return doc.save({ useObjectStreams: true });
+}
+
+/**
+ * Replaces ONLY specified 0-based page indices with flattened JPEG bitmaps,
+ * keeping all other pages in the PDF crisp lossless vector objects.
+ */
+export async function replacePagesWithRasterizedBitmaps(
+  pdfBytes: Uint8Array,
+  replacements: Map<number, RasterizedPageInput>
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(pdfBytes);
+  const outDoc = await PDFDocument.create();
+  const count = srcDoc.getPageCount();
+
+  for (let i = 0; i < count; i++) {
+    const raster = replacements.get(i);
+    if (raster) {
+      const jpg = await outDoc.embedJpg(raster.jpegBytes);
+      const page = outDoc.addPage([raster.widthPt, raster.heightPt]);
+      page.drawImage(jpg, {
+        x: 0,
+        y: 0,
+        width: raster.widthPt,
+        height: raster.heightPt,
+      });
+    } else {
+      const [copied] = await outDoc.copyPages(srcDoc, [i]);
+      outDoc.addPage(copied);
+    }
+  }
+
+  outDoc.setProducer("Zero Frames");
+  return outDoc.save({ useObjectStreams: true });
 }

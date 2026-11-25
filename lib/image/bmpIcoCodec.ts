@@ -281,8 +281,37 @@ export function decodeIcoLargestFrame(input: Uint8Array): DecodedIcoPayload {
   const height = Math.abs(combinedHeight) / 2;
   const bpp = dibView.getUint16(14, true);
 
-  if ((bpp !== 32 && bpp !== 24) || width <= 0 || height <= 0) {
+  if ((bpp !== 32 && bpp !== 24 && bpp !== 8) || width <= 0 || height <= 0) {
     throw new Error(`Unsupported DIB ICO bit depth: ${bpp}`);
+  }
+
+  if (bpp === 8) {
+    const paletteOffset = dibHeaderSize;
+    const paletteBytes = 256 * 4;
+    const xorOffset = paletteOffset + paletteBytes;
+    const xorRowStride = Math.ceil(width / 4) * 4;
+    const andRowStride = Math.ceil(Math.ceil(width / 8) / 4) * 4;
+    const andOffset = xorOffset + xorRowStride * height;
+    const rgba = new Uint8Array(width * height * 4);
+
+    for (let y = 0; y < height; y++) {
+      const srcY = height - 1 - y;
+      const srcRow = xorOffset + srcY * xorRowStride;
+      const andRow = andOffset + srcY * andRowStride;
+      const dstRow = y * width * 4;
+      for (let x = 0; x < width; x++) {
+        const idx = slice[srcRow + x] ?? 0;
+        const p = paletteOffset + idx * 4;
+        const d = dstRow + x * 4;
+        rgba[d] = slice[p + 2] ?? 0;
+        rgba[d + 1] = slice[p + 1] ?? 0;
+        rgba[d + 2] = slice[p] ?? 0;
+        const maskByte = slice[andRow + (x >> 3)] ?? 0;
+        const transparent = (maskByte & (0x80 >> (x & 7))) !== 0;
+        rgba[d + 3] = transparent ? 0 : 255;
+      }
+    }
+    return { kind: "rgba", image: { data: rgba, width, height } };
   }
 
   const bytesPerPixel = bpp / 8;

@@ -52,7 +52,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
         <img
           src={previewSrc}
           alt={item.file.name}
-          className="w-12 h-12 rounded-lg object-cover bg-checkerboard border border-neutral-800 shrink-0"
+          className="w-12 h-12 rounded-lg object-cover bg-checkerboard border border-white/15 shrink-0"
         />
       );
     }
@@ -65,47 +65,47 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
             ? FileText
             : FileImage;
     return (
-      <div className="w-12 h-12 rounded-lg bg-neutral-950 border border-neutral-800 flex items-center justify-center shrink-0">
-        <Icon className="w-5 h-5 text-neutral-400" />
+      <div className="w-12 h-12 rounded-lg bg-black border border-white/15 flex items-center justify-center shrink-0">
+        <Icon className="w-5 h-5 text-cyan-400" />
       </div>
     );
   };
 
   return (
-    <div className="bg-neutral-900/80 border border-neutral-800 hover:border-neutral-700/80 rounded-xl p-3.5 transition-colors">
+    <div className="bg-[#060606] border border-white/10 hover:border-cyan-400/35 rounded-xl p-3.5 transition-colors">
       <div className="flex items-center gap-3.5">
         {renderThumb()}
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <p className="text-sm font-medium text-neutral-100 truncate max-w-[240px] sm:max-w-md">
+            <p className="text-sm font-medium text-white truncate max-w-[240px] sm:max-w-md">
               {item.outputFilename && item.status === "completed"
                 ? item.outputFilename
                 : item.file.name}
             </p>
-            <span className="inline-flex items-center gap-1 text-[11px] font-mono uppercase px-2 py-0.5 rounded-md bg-neutral-950 border border-neutral-800 text-neutral-300">
+            <span className="inline-flex items-center gap-1 text-[11px] font-mono uppercase px-2 py-0.5 rounded-md bg-black border border-white/15 text-white/80">
               <span>{item.sourceFormat || "RAW"}</span>
-              <ArrowRight className="w-3 h-3 text-emerald-400" />
-              <span className="text-emerald-400 font-semibold">{item.targetFormat}</span>
+              <ArrowRight className="w-3 h-3 text-cyan-400" />
+              <span className="text-cyan-300 font-semibold">{item.targetFormat}</span>
             </span>
           </div>
 
-          <div className="mt-1 flex items-center gap-2.5 flex-wrap text-xs text-neutral-400 font-mono">
+          <div className="mt-1 flex items-center gap-2.5 flex-wrap text-xs text-white/55 font-mono">
             <span>{formatBytes(item.inputSize)}</span>
             {item.outputSize !== undefined && (
               <>
-                <span className="text-neutral-600">→</span>
-                <span className="text-neutral-200 font-medium">
+                <span className="text-white/30">→</span>
+                <span className="text-white font-medium">
                   {formatBytes(item.outputSize)}
                 </span>
                 {delta && (
                   <span
                     className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                       delta.tone === "positive"
-                        ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                        ? "bg-cyan-400/15 text-cyan-300 border border-cyan-400/35"
                         : delta.tone === "negative"
-                          ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                          : "bg-neutral-800 text-neutral-400"
+                          ? "bg-amber-400/15 text-amber-300 border border-amber-400/35"
+                          : "bg-white/10 text-white/70"
                     }`}
                   >
                     {delta.label}
@@ -114,14 +114,14 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
               </>
             )}
             {item.statusText && (
-              <span className="text-neutral-500 font-sans">• {item.statusText}</span>
+              <span className="text-white/50 font-sans">• {item.statusText}</span>
             )}
             {extraMetaNode}
           </div>
 
           {item.status === "error" && item.errorMessage && (
-            <p className="mt-1 text-xs text-red-400 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <p className="mt-1 text-xs text-amber-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
               <span className="truncate">{item.errorMessage}</span>
             </p>
           )}
@@ -131,15 +131,15 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
         <div className="flex items-center gap-1.5 shrink-0">
           {item.status === "processing" && (
             <>
-              <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-blue-400 mr-1">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-cyan-300 mr-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
                 {Math.round(item.progress)}%
               </span>
               {onCancel && (
                 <button
                   onClick={() => onCancel(item.id)}
                   title="Cancel conversion"
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-red-500/10 text-red-300 border border-red-500/30 hover:bg-red-500/20 transition-colors flex items-center gap-1"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white/5 text-white border border-white/20 hover:border-cyan-400 hover:text-cyan-300 transition-colors flex items-center gap-1"
                 >
                   <XCircle className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Cancel</span>
@@ -150,12 +150,12 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
 
           {item.status === "completed" && (
             <>
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 mr-1 hidden sm:block" />
+              <CheckCircle2 className="w-4 h-4 text-cyan-400 mr-1 hidden sm:block" />
               {onInspect && item.outputUrl && (
                 <button
                   onClick={() => onInspect(item)}
-                  title="Compare Before / After"
-                  className="p-2 rounded-lg bg-neutral-800 text-neutral-300 hover:text-white hover:bg-neutral-700 transition-colors"
+                  title="Preview / Inspect"
+                  className="p-2 rounded-lg bg-white/5 border border-white/15 text-white/80 hover:text-cyan-300 hover:border-cyan-400/50 transition-colors"
                 >
                   <Eye className="w-4 h-4" />
                 </button>
@@ -168,7 +168,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
                       item.outputFilename || `converted.${item.targetFormat.toLowerCase()}`
                     )
                   }
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-500 transition-colors flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 transition-colors flex items-center gap-1.5 shadow-[0_0_14px_rgba(34,211,238,0.2)]"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Download</span>
@@ -181,7 +181,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
             <button
               onClick={() => onRetry(item.id)}
               title="Retry"
-              className="p-2 rounded-lg bg-neutral-800 text-neutral-300 hover:text-white hover:bg-neutral-700 transition-colors"
+              className="p-2 rounded-lg bg-white/5 border border-white/15 text-white/80 hover:text-cyan-300 hover:border-cyan-400/50 transition-colors"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
@@ -191,7 +191,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
             <button
               onClick={() => onRemove(item.id)}
               title="Remove from queue"
-              className="p-2 rounded-lg text-neutral-500 hover:text-red-400 hover:bg-neutral-800 transition-colors"
+              className="p-2 rounded-lg text-white/45 hover:text-white hover:bg-white/10 transition-colors"
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -201,9 +201,9 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
 
       {/* Progress Bar */}
       {item.status === "processing" && (
-        <div className="mt-3 h-1.5 w-full bg-neutral-950 rounded-full overflow-hidden">
+        <div className="mt-3 h-1.5 w-full bg-black border border-white/10 rounded-full overflow-hidden">
           <div
-            className="h-full bg-gradient-to-r from-blue-500 to-emerald-400 transition-all duration-200 rounded-full"
+            className="h-full bg-gradient-to-r from-cyan-500 to-cyan-300 transition-all duration-200 rounded-full"
             style={{ width: `${Math.max(4, Math.min(100, item.progress))}%` }}
           />
         </div>

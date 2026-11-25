@@ -27,7 +27,7 @@ export default function ZeroFramesStudioPage() {
         <PdfEditorModule />
       </div>
       <div className={activeTool === "bg-remover" ? "block" : "hidden"}>
-        <BgRemoverModule />
+        <BgRemoverModule isActive={activeTool === "bg-remover"} />
       </div>
     </StudioShell>
   );

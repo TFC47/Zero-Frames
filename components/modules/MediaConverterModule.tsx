@@ -79,6 +79,7 @@ export function MediaConverterModule() {
   const [previewItem, setPreviewItem] = useState<QueueItem | null>(null);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const batchCancelledRef = useRef<boolean>(false);
 
   useEffect(() => {
     fetch("/api/media/convert")
@@ -126,6 +127,48 @@ export function MediaConverterModule() {
     );
   };
 
+  const runViaWasm = useCallback(
+    async (item: QueueItem, signal: AbortSignal): Promise<Blob> => {
+      const runner = getSharedWasmFfmpeg();
+      const srcExt = getFileExtension(item.file.name);
+      return runner.runSingleFile({
+        file: item.file,
+        outputExt: targetFormat,
+        mimeType: MEDIA_MIME_MAP[targetFormat],
+        signal,
+        onProgress: (pct) => {
+          setItems((prev) =>
+            prev.map((it) => (it.id === item.id ? { ...it, progress: pct } : it))
+          );
+        },
+        buildArgs: (inName, outName) =>
+          buildMediaFfmpegArgs(inName, outName, {
+            targetFormat,
+            audioBitrate,
+            sampleRate,
+            audioChannels,
+            videoBitrate,
+            resolutionHeight,
+            fps,
+            preset,
+            stripAudio,
+            inputIsAudioOnly: isAudioFormat(srcExt),
+          }).filter((a) => a !== "-y"),
+      });
+    },
+    [
+      audioBitrate,
+      audioChannels,
+      fps,
+      preset,
+      resolutionHeight,
+      sampleRate,
+      stripAudio,
+      targetFormat,
+      videoBitrate,
+    ]
+  );
+
   const convertSingleItem = useCallback(
     async (item: QueueItem) => {
       const controller = new AbortController();
@@ -156,7 +199,6 @@ export function MediaConverterModule() {
         let outBlob: Blob;
 
         if (useServer) {
-          // Smooth optimistic progress ticker while native FFmpeg transcodes
           progressTimer = setInterval(() => {
             setItems((prev) =>
               prev.map((it) =>
@@ -193,34 +235,7 @@ export function MediaConverterModule() {
 
           outBlob = await res.blob();
         } else {
-          const runner = getSharedWasmFfmpeg();
-          const srcExt = getFileExtension(item.file.name);
-          outBlob = await runner.runSingleFile({
-            file: item.file,
-            outputExt: targetFormat,
-            mimeType: MEDIA_MIME_MAP[targetFormat],
-            signal: controller.signal,
-            onProgress: (pct) => {
-              setItems((prev) =>
-                prev.map((it) =>
-                  it.id === item.id ? { ...it, progress: pct } : it
-                )
-              );
-            },
-            buildArgs: (inName, outName) =>
-              buildMediaFfmpegArgs(inName, outName, {
-                targetFormat,
-                audioBitrate,
-                sampleRate,
-                audioChannels,
-                videoBitrate,
-                resolutionHeight,
-                fps,
-                preset,
-                stripAudio,
-                inputIsAudioOnly: isAudioFormat(srcExt),
-              }).filter((a) => a !== "-y"),
-          });
+          outBlob = await runViaWasm(item, controller.signal);
         }
 
         const outUrl = createUrl(outBlob);
@@ -292,6 +307,7 @@ export function MediaConverterModule() {
       preset,
       resolutionHeight,
       revokeUrl,
+      runViaWasm,
       sampleRate,
       stripAudio,
       targetFormat,
@@ -302,9 +318,10 @@ export function MediaConverterModule() {
   const handleConvertAll = async () => {
     const pending = items.filter((it) => it.status !== "processing");
     if (pending.length === 0) return;
+    batchCancelledRef.current = false;
     setIsBatchRunning(true);
-    // Run sequentially for heavy FFmpeg jobs so CPU cores are saturated cleanly per job
     for (const item of pending) {
+      if (batchCancelledRef.current) break;
       await convertSingleItem(item);
     }
     setIsBatchRunning(false);
@@ -327,6 +344,7 @@ export function MediaConverterModule() {
   };
 
   const handleClearAll = () => {
+    batchCancelledRef.current = true;
     abortControllersRef.current.forEach((c) => c.abort());
     abortControllersRef.current.clear();
     revokeAll();
@@ -361,20 +379,20 @@ export function MediaConverterModule() {
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Configuration Sidebar */}
-        <div className="lg:col-span-4 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-5">
+        <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-blue-400" />
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-cyan-400" />
               Transcode Controls
             </h2>
-            <div className="flex rounded-lg bg-neutral-950 border border-neutral-800 p-0.5 text-[10px] font-mono">
+            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[10px] font-mono">
               <button
                 onClick={() => setEngineMode("hybrid")}
                 title="Uses local Native FFmpeg when available, falls back to WASM"
                 className={`px-2 py-0.5 rounded transition-colors ${
                   engineMode === "hybrid"
-                    ? "bg-blue-500/20 text-blue-300"
-                    : "text-neutral-500 hover:text-neutral-300"
+                    ? "bg-amber-400/15 text-amber-300 border border-amber-400/35"
+                    : "text-white/50 hover:text-white"
                 }`}
               >
                 {nativeAvailable ? "Turbo Native" : "Auto"}
@@ -384,8 +402,8 @@ export function MediaConverterModule() {
                 title="Run 100% inside Browser @ffmpeg/ffmpeg WASM Worker"
                 className={`px-2 py-0.5 rounded transition-colors ${
                   engineMode === "wasm"
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : "text-neutral-500 hover:text-neutral-300"
+                    ? "bg-cyan-400/20 text-cyan-300"
+                    : "text-white/50 hover:text-white"
                 }`}
               >
                 WASM
@@ -393,10 +411,10 @@ export function MediaConverterModule() {
             </div>
           </div>
 
-          {/* Audio Formats (Extract Audio or Audio -> Audio) */}
+          {/* Audio Formats */}
           <div className="space-y-2">
-            <label className="text-xs font-medium text-neutral-400 flex items-center gap-1.5">
-              <Music className="w-3.5 h-3.5 text-emerald-400" />
+            <label className="text-xs font-medium text-white/65 flex items-center gap-1.5">
+              <Music className="w-3.5 h-3.5 text-cyan-400" />
               Audio Formats (Extract Audio from Video)
             </label>
             <div className="grid grid-cols-3 gap-1.5">
@@ -408,8 +426,8 @@ export function MediaConverterModule() {
                     onClick={() => handleSelectFormat(fmt)}
                     className={`py-2 px-2 rounded-lg text-xs font-mono uppercase font-semibold border transition-all ${
                       active
-                        ? "bg-emerald-500/20 border-emerald-500 text-emerald-300"
-                        : "bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-neutral-200"
+                        ? "bg-cyan-400 text-black border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.25)]"
+                        : "bg-black border-white/15 text-white/70 hover:text-white hover:border-cyan-400/40"
                     }`}
                   >
                     {fmt}
@@ -421,8 +439,8 @@ export function MediaConverterModule() {
 
           {/* Video Formats */}
           <div className="space-y-2">
-            <label className="text-xs font-medium text-neutral-400 flex items-center gap-1.5">
-              <Film className="w-3.5 h-3.5 text-blue-400" />
+            <label className="text-xs font-medium text-white/65 flex items-center gap-1.5">
+              <Film className="w-3.5 h-3.5 text-cyan-400" />
               Video Containers
             </label>
             <div className="grid grid-cols-3 gap-1.5">
@@ -434,8 +452,8 @@ export function MediaConverterModule() {
                     onClick={() => handleSelectFormat(fmt)}
                     className={`py-2 px-2 rounded-lg text-xs font-mono uppercase font-semibold border transition-all ${
                       active
-                        ? "bg-blue-500/20 border-blue-500 text-blue-300"
-                        : "bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-neutral-200"
+                        ? "bg-cyan-400 text-black border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.25)]"
+                        : "bg-black border-white/15 text-white/70 hover:text-white hover:border-cyan-400/40"
                     }`}
                   >
                     {fmt}
@@ -447,16 +465,16 @@ export function MediaConverterModule() {
 
           {/* Video Specific Parameters */}
           {!targetIsAudio && (
-            <div className="space-y-3 pt-3 border-t border-neutral-800/80">
+            <div className="space-y-3 pt-3 border-t border-white/10">
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[11px] font-mono text-neutral-400 block mb-1">
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">
                     RESOLUTION
                   </label>
                   <select
                     value={resolutionHeight}
                     onChange={(e) => setResolutionHeight(Number(e.target.value))}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2 text-xs text-neutral-200 focus:outline-none focus:border-blue-500"
+                    className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
                   >
                     <option value={0}>Original</option>
                     <option value={2160}>2160p (4K)</option>
@@ -468,13 +486,13 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-mono text-neutral-400 block mb-1">
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">
                     FRAME RATE (FPS)
                   </label>
                   <select
                     value={fps}
                     onChange={(e) => setFps(Number(e.target.value))}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2 text-xs text-neutral-200 focus:outline-none focus:border-blue-500"
+                    className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
                   >
                     <option value={0}>Original</option>
                     <option value={60}>60 FPS</option>
@@ -487,13 +505,13 @@ export function MediaConverterModule() {
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[11px] font-mono text-neutral-400 block mb-1">
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">
                     VIDEO BITRATE
                   </label>
                   <select
                     value={videoBitrate}
                     onChange={(e) => setVideoBitrate(e.target.value)}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2 text-xs text-neutral-200 focus:outline-none focus:border-blue-500"
+                    className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
                   >
                     <option value="auto">Auto (Smart CRF)</option>
                     <option value="1M">1 Mbps (Light)</option>
@@ -505,13 +523,13 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-mono text-neutral-400 block mb-1">
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">
                     CODEC PRESET
                   </label>
                   <select
                     value={preset}
                     onChange={(e) => setPreset(e.target.value as CodecPreset)}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2 text-xs text-neutral-200 focus:outline-none focus:border-blue-500"
+                    className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
                   >
                     <option value="ultrafast">Ultrafast</option>
                     <option value="veryfast">Veryfast (Balanced)</option>
@@ -522,15 +540,15 @@ export function MediaConverterModule() {
               </div>
 
               <label className="flex items-center justify-between pt-1 cursor-pointer">
-                <span className="text-xs text-neutral-300 flex items-center gap-1.5">
-                  <VolumeX className="w-3.5 h-3.5 text-neutral-400" />
+                <span className="text-xs text-white/80 flex items-center gap-1.5">
+                  <VolumeX className="w-3.5 h-3.5 text-cyan-400" />
                   Mute / Strip Audio Track
                 </span>
                 <input
                   type="checkbox"
                   checked={stripAudio}
                   onChange={(e) => setStripAudio(e.target.checked)}
-                  className="w-4 h-4 accent-blue-500 rounded"
+                  className="w-4 h-4 accent-cyan-400 rounded"
                 />
               </label>
             </div>
@@ -538,17 +556,17 @@ export function MediaConverterModule() {
 
           {/* Audio Specific Parameters */}
           {(targetIsAudio || !stripAudio) && (
-            <div className="space-y-3 pt-3 border-t border-neutral-800/80">
+            <div className="space-y-3 pt-3 border-t border-white/10">
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[11px] font-mono text-neutral-400 block mb-1">
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">
                     AUDIO BITRATE
                   </label>
                   <select
                     value={audioBitrate}
                     disabled={targetFormat === "wav" || targetFormat === "flac"}
                     onChange={(e) => setAudioBitrate(e.target.value)}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2 text-xs text-neutral-200 disabled:opacity-40 focus:outline-none focus:border-emerald-500"
+                    className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white disabled:opacity-40 focus:outline-none focus:border-cyan-400"
                   >
                     <option value="96k">96 kbps (Voice)</option>
                     <option value="128k">128 kbps (Standard)</option>
@@ -559,13 +577,13 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-mono text-neutral-400 block mb-1">
+                  <label className="text-[11px] font-mono text-white/55 block mb-1">
                     SAMPLE RATE
                   </label>
                   <select
                     value={sampleRate}
                     onChange={(e) => setSampleRate(Number(e.target.value))}
-                    className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-2 text-xs text-neutral-200 focus:outline-none focus:border-emerald-500"
+                    className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
                   >
                     <option value={0}>Original Hz</option>
                     <option value={48000}>48,000 Hz (Pro Video)</option>
@@ -578,7 +596,7 @@ export function MediaConverterModule() {
               </div>
 
               <div>
-                <label className="text-[11px] font-mono text-neutral-400 block mb-1">
+                <label className="text-[11px] font-mono text-white/55 block mb-1">
                   AUDIO CHANNELS
                 </label>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -594,8 +612,8 @@ export function MediaConverterModule() {
                       onClick={() => setAudioChannels(ch.val)}
                       className={`py-1.5 rounded-lg text-xs font-mono border transition-colors ${
                         audioChannels === ch.val
-                          ? "bg-neutral-800 border-neutral-600 text-white"
-                          : "bg-neutral-950 border-neutral-800 text-neutral-500 hover:text-neutral-300"
+                          ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                          : "bg-black border-white/10 text-white/55 hover:text-white"
                       }`}
                     >
                       {ch.label}
@@ -610,7 +628,7 @@ export function MediaConverterModule() {
           <button
             onClick={handleConvertAll}
             disabled={items.length === 0 || isBatchRunning}
-            className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-gradient-to-r from-blue-500 to-emerald-500 text-neutral-950 hover:from-blue-400 hover:to-emerald-400 transition-all shadow-lg shadow-blue-500/15 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-cyan-400 text-black hover:bg-cyan-300 transition-all shadow-[0_0_24px_rgba(34,211,238,0.25)] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             {isBatchRunning ? (
               <>
@@ -621,17 +639,20 @@ export function MediaConverterModule() {
               <>
                 <Play className="w-4 h-4 fill-current" />
                 <span>
-                  Convert {items.length > 0 ? `${items.length} File${items.length > 1 ? "s" : ""}` : "Media"} to{" "}
-                  {targetFormat.toUpperCase()}
+                  Convert{" "}
+                  {items.length > 0
+                    ? `${items.length} File${items.length > 1 ? "s" : ""}`
+                    : "Media"}{" "}
+                  to {targetFormat.toUpperCase()}
                 </span>
               </>
             )}
           </button>
 
-          <p className="text-[11px] text-neutral-500 flex items-center gap-1.5">
-            <Cpu className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+          <p className="text-[11px] text-white/45 flex items-center gap-1.5">
+            <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             {engineMode === "hybrid" && nativeAvailable
-              ? "Hybrid Turbo active: hardware FFmpeg with instant process cancellation."
+              ? "Hybrid Turbo active: hardware FFmpeg with instant cancellation."
               : "Browser WASM active: @ffmpeg/ffmpeg worker with zero network transfer."}
           </p>
         </div>
@@ -643,7 +664,7 @@ export function MediaConverterModule() {
             accept={ACCEPTED_MEDIA_TYPES}
             multiple
             compact={items.length > 0}
-            accent="blue"
+            accent="cyan"
             title={
               items.length > 0
                 ? "Drop more audio or video files"
@@ -667,8 +688,8 @@ export function MediaConverterModule() {
           />
 
           {items.length > 0 && (
-            <div className="bg-neutral-900/90 border border-neutral-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs font-medium text-neutral-300">
+            <div className="bg-[#060606] border border-white/10 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-medium text-white">
                 Queue: {completedItems.length}/{items.length} completed
               </span>
               <div className="flex items-center gap-2">
@@ -676,7 +697,7 @@ export function MediaConverterModule() {
                   <button
                     onClick={handleDownloadZip}
                     disabled={isZipping}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 transition-colors flex items-center gap-1.5"
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-black hover:bg-amber-300 transition-colors flex items-center gap-1.5 shadow-[0_0_16px_rgba(251,191,36,0.2)]"
                   >
                     {isZipping ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -688,8 +709,7 @@ export function MediaConverterModule() {
                 )}
                 <button
                   onClick={handleClearAll}
-                  disabled={isBatchRunning}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-neutral-800 text-neutral-300 hover:text-red-300 hover:bg-neutral-700 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 border border-white/15 text-white/75 hover:text-white hover:border-white/35 transition-colors flex items-center gap-1.5"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Clear</span>
@@ -719,27 +739,27 @@ export function MediaConverterModule() {
 
       {/* Built-In Studio Media Playback Modal */}
       {previewItem && previewItem.outputUrl && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-semibold text-white">
                   Output Media Preview
                 </h3>
-                <p className="text-xs font-mono text-neutral-400">
+                <p className="text-xs font-mono text-cyan-300">
                   {previewItem.outputFilename} •{" "}
                   {formatBytes(previewItem.outputSize)}
                 </p>
               </div>
               <button
                 onClick={() => setPreviewItem(null)}
-                className="p-1.5 rounded-lg bg-neutral-800 text-neutral-400 hover:text-white"
+                className="p-1.5 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4 flex items-center justify-center">
+            <div className="bg-black border border-white/10 rounded-xl p-4 flex items-center justify-center">
               {isAudioFormat(previewItem.targetFormat) ? (
                 <audio
                   src={previewItem.outputUrl}

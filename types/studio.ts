@@ -1,9 +1,9 @@
 export type StudioToolId =
-  | "media-converter"
   | "image-converter"
-  | "bg-remover"
+  | "media-converter"
+  | "gif-studio"
   | "pdf-editor"
-  | "gif-studio";
+  | "bg-remover";
 
 export type QueueStatus =
   | "queued"
@@ -36,7 +36,6 @@ export interface ToolNavMeta {
   shortName: string;
   tagline: string;
   badge: string;
+  isGoldBadge?: boolean;
   shortcut: string;
-  accentFrom: string;
-  accentTo: string;
 }

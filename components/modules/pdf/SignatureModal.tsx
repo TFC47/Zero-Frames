@@ -1,13 +1,13 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { PenTool, Type, Upload, Eraser, Check, X } from "lucide-react";
+import { PenTool, Type, Upload, Eraser, Check, X, FileSignature } from "lucide-react";
 import { normalizeImageFileForPdf } from "@/lib/pdf/pdfClientRenderer";
 
 export interface SignatureResult {
   bytes: Uint8Array;
   mimeType: "image/png" | "image/jpeg";
-  aspectRatio: number; // width / height
+  aspectRatio: number;
 }
 
 interface SignatureModalProps {
@@ -16,15 +16,15 @@ interface SignatureModalProps {
 }
 
 const INK_COLORS = [
-  { label: "Midnight Ink", value: "#0f172a" },
-  { label: "Royal Blue", value: "#1d4ed8" },
-  { label: "Emerald Sign", value: "#047857" },
-  { label: "Crimson", value: "#b91c1c" },
+  { label: "Obsidian Ink", value: "#0a0a0a" },
+  { label: "Cyan Sign", value: "#0891b2" },
+  { label: "Executive Navy", value: "#1e3a8a" },
+  { label: "Gold Seal", value: "#b45309" },
 ];
 
 export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
   const [tab, setTab] = useState<"draw" | "type" | "upload">("draw");
-  const [inkColor, setInkColor] = useState<string>("#0f172a");
+  const [inkColor, setInkColor] = useState<string>("#0a0a0a");
 
   // Draw state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -170,22 +170,23 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-neutral-900 border border-neutral-800 rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-2xl">
+    <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold text-white">
+          <h3 className="text-base font-semibold text-white flex items-center gap-2">
+            <FileSignature className="w-4 h-4 text-amber-400" />
             Add Digital Signature
           </h3>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-neutral-800 text-neutral-400 hover:text-white"
+            className="p-1.5 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Mode Tabs */}
-        <div className="grid grid-cols-3 gap-1.5 bg-neutral-950 border border-neutral-800 rounded-xl p-1">
+        <div className="grid grid-cols-3 gap-1.5 bg-black border border-white/15 rounded-xl p-1">
           {(
             [
               { id: "draw", label: "Draw Ink", icon: PenTool },
@@ -197,11 +198,14 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
             return (
               <button
                 key={t.id}
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setTab(t.id);
+                  if (t.id === "draw") setHasDrawn(false);
+                }}
                 className={`py-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
                   tab === t.id
-                    ? "bg-neutral-800 text-white"
-                    : "text-neutral-400 hover:text-neutral-200"
+                    ? "bg-cyan-400 text-black font-semibold"
+                    : "text-white/60 hover:text-white"
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -211,10 +215,10 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
           })}
         </div>
 
-        {/* Ink Color Swatches for Draw & Type */}
+        {/* Ink Color Swatches */}
         {tab !== "upload" && (
           <div className="flex items-center justify-between">
-            <span className="text-xs text-neutral-400">Signature Ink</span>
+            <span className="text-xs text-white/65">Signature Ink</span>
             <div className="flex items-center gap-2">
               {INK_COLORS.map((c) => (
                 <button
@@ -223,8 +227,8 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
                   title={c.label}
                   className={`w-6 h-6 rounded-full border-2 transition-transform ${
                     inkColor === c.value
-                      ? "border-white scale-110"
-                      : "border-neutral-700"
+                      ? "border-cyan-400 scale-110"
+                      : "border-white/25"
                   }`}
                   style={{ backgroundColor: c.value }}
                 />
@@ -235,7 +239,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
 
         {tab === "draw" && (
           <div className="space-y-3">
-            <div className="bg-white rounded-xl border border-neutral-700 overflow-hidden relative">
+            <div className="bg-white rounded-xl border border-white/20 overflow-hidden relative">
               <canvas
                 ref={canvasRef}
                 width={680}
@@ -249,20 +253,20 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
                 onTouchEnd={endDraw}
                 className="w-full h-44 cursor-crosshair touch-none block"
               />
-              <div className="absolute bottom-3 inset-x-8 border-b border-dashed border-neutral-300 pointer-events-none" />
+              <div className="absolute bottom-3 inset-x-8 border-b border-dashed border-black/25 pointer-events-none" />
             </div>
 
             <div className="flex justify-between">
               <button
                 onClick={clearPad}
-                className="px-3 py-1.5 rounded-lg text-xs bg-neutral-800 text-neutral-300 hover:text-white flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-lg text-xs bg-white/5 border border-white/15 text-white/80 hover:text-white flex items-center gap-1.5"
               >
                 <Eraser className="w-3.5 h-3.5" /> Clear Pad
               </button>
               <button
                 onClick={handleConfirmDraw}
                 disabled={!hasDrawn}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-500 text-neutral-950 hover:bg-amber-400 disabled:opacity-40 flex items-center gap-1.5"
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-400 text-black hover:bg-amber-300 disabled:opacity-35 flex items-center gap-1.5 shadow-[0_0_16px_rgba(251,191,36,0.2)]"
               >
                 <Check className="w-4 h-4" /> Place Signature
               </button>
@@ -277,7 +281,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
               value={typedText}
               onChange={(e) => setTypedText(e.target.value)}
               placeholder="Type full name..."
-              className="w-full bg-neutral-950 border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
+              className="w-full bg-black border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400"
             />
             <div className="grid grid-cols-3 gap-2">
               {(
@@ -291,7 +295,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
                   key={st.id}
                   onClick={() => setFontStyle(st.id)}
                   className={`p-3 rounded-xl bg-white text-center border-2 ${
-                    fontStyle === st.id ? "border-amber-500" : "border-transparent"
+                    fontStyle === st.id ? "border-cyan-400" : "border-transparent"
                   }`}
                 >
                   <span
@@ -307,7 +311,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
               <button
                 onClick={handleConfirmType}
                 disabled={!typedText.trim()}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-500 text-neutral-950 hover:bg-amber-400 disabled:opacity-40 flex items-center gap-1.5"
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-400 text-black hover:bg-amber-300 disabled:opacity-35 flex items-center gap-1.5 shadow-[0_0_16px_rgba(251,191,36,0.2)]"
               >
                 <Check className="w-4 h-4" /> Place Signature
               </button>
@@ -317,12 +321,12 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
 
         {tab === "upload" && (
           <div className="space-y-3">
-            <label className="border-2 border-dashed border-neutral-700 hover:border-amber-500 rounded-xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors">
-              <Upload className="w-8 h-8 text-neutral-400 mb-2" />
-              <span className="text-sm font-medium text-neutral-200">
+            <label className="border-2 border-dashed border-white/20 hover:border-cyan-400 rounded-xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors">
+              <Upload className="w-8 h-8 text-cyan-400 mb-2" />
+              <span className="text-sm font-medium text-white">
                 Click to select PNG / JPG signature scan
               </span>
-              <span className="text-xs text-neutral-500 mt-1">
+              <span className="text-xs text-white/50 mt-1">
                 Transparent PNG recommended for crisp document stamping
               </span>
               <input
@@ -333,7 +337,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
               />
             </label>
             {uploadError && (
-              <p className="text-xs text-red-400">{uploadError}</p>
+              <p className="text-xs text-amber-300">{uploadError}</p>
             )}
           </div>
         )}

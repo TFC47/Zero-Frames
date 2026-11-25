@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #0a0a0a;
-  --foreground: #fafafa;
+  --background: #000000;
+  --foreground: #ffffff;
 }
 
 @theme inline {
@@ -12,39 +12,51 @@
   --font-mono: var(--font-geist-mono);
 }
 
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
+  background-color: #000000;
+  color: #ffffff;
   font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
 }
 
-/* Transparency checkerboard backdrop for PNG / WEBP / GIF / Alpha Matting previews */
+/* Pure black & obsidian checkerboard backdrop for transparency previews */
 .bg-checkerboard {
-  background-color: #141414;
+  background-color: #050505;
   background-image:
-    linear-gradient(45deg, #222222 25%, transparent 25%),
-    linear-gradient(-45deg, #222222 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #222222 75%),
-    linear-gradient(-45deg, transparent 75%, #222222 75%);
+    linear-gradient(45deg, #141414 25%, transparent 25%),
+    linear-gradient(-45deg, #141414 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #141414 75%),
+    linear-gradient(-45deg, transparent 75%, #141414 75%);
   background-size: 20px 20px;
   background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 }
 
-/* Subtle studio scrollbars */
+/* Sleek black & cyan studio scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0a0a0a;
+  background: #000000;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #262626;
+  background: rgba(255, 255, 255, 0.16);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #404040;
+  background: rgba(34, 211, 238, 0.55);
+}
+
+/* Custom Cyan & White ReactCrop selection styling */
+.ReactCrop__crop-selection {
+  border: 1.5px solid #22d3ee !important;
+  box-shadow: 0 0 0 9999em rgba(0, 0, 0, 0.68) !important;
+}
+
+.ReactCrop__drag-handle::after {
+  background-color: #ffffff !important;
+  border: 1.5px solid #22d3ee !important;
 }

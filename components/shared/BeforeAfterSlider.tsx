@@ -74,7 +74,7 @@ export function BeforeAfterSlider({
         setDragging(true);
         if (e.touches[0]) updateFromClientX(e.touches[0].clientX);
       }}
-      className="relative select-none rounded-xl overflow-hidden border border-neutral-800 bg-checkerboard cursor-ew-resize focus:outline-none focus:ring-2 focus:ring-emerald-500/50"
+      className="relative select-none rounded-xl overflow-hidden border border-white/15 bg-checkerboard cursor-ew-resize focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
       style={afterBackdropStyle}
     >
       {/* After (full base layer) */}
@@ -86,9 +86,9 @@ export function BeforeAfterSlider({
         className={`w-full ${aspectClassName} object-contain mx-auto block pointer-events-none`}
       />
 
-      {/* Before (clipped top layer) */}
+      {/* Before (clipped top layer — uses matching checkerboard so transparency compares cleanly) */}
       <div
-        className="absolute inset-0 overflow-hidden pointer-events-none bg-neutral-950"
+        className="absolute inset-0 overflow-hidden pointer-events-none bg-checkerboard"
         style={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -102,19 +102,19 @@ export function BeforeAfterSlider({
 
       {/* Divider Line & Handle */}
       <div
-        className="absolute inset-y-0 w-0.5 bg-white/90 shadow-[0_0_12px_rgba(0,0,0,0.9)] pointer-events-none"
+        className="absolute inset-y-0 w-0.5 bg-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.8)] pointer-events-none"
         style={{ left: `${position}%` }}
       >
-        <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-neutral-950/90 border-2 border-emerald-400 text-emerald-300 flex items-center justify-center shadow-xl">
+        <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black border-2 border-cyan-400 text-cyan-300 flex items-center justify-center shadow-xl">
           <MoveHorizontal className="w-4 h-4" />
         </div>
       </div>
 
       {/* Badges */}
-      <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-neutral-950/85 border border-neutral-800 text-[11px] font-mono text-neutral-200 pointer-events-none">
+      <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-black/90 border border-white/20 text-[11px] font-mono text-white pointer-events-none">
         {beforeLabel}
       </div>
-      <div className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-neutral-950/85 border border-emerald-500/40 text-[11px] font-mono text-emerald-300 pointer-events-none">
+      <div className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-black/90 border border-cyan-400/50 text-[11px] font-mono text-cyan-300 pointer-events-none">
         {afterLabel}
       </div>
     </div>

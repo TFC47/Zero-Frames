@@ -32,11 +32,13 @@ import {
   buildRasterizedPdf,
   convertImagesToPdf,
   parsePageRanges,
+  replacePagesWithRasterizedBitmaps,
   splitPdfIntoSinglePages,
   type EditablePdfPage,
   type PdfAnnotation,
   type PdfFontFamily,
   type PdfPageSizePreset,
+  type RasterizedPageInput,
 } from "@/lib/pdf/pdfEngine";
 import {
   loadPdfDocumentProxy,
@@ -94,11 +96,11 @@ export function PdfEditorModule() {
   // Active annotation tool & style settings
   const [tool, setTool] = useState<EditorTool>("select");
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
-  const [textColor, setTextColor] = useState<string>("#0f172a");
+  const [textColor, setTextColor] = useState<string>("#0a0a0a");
   const [fontSize, setFontSize] = useState<number>(16);
   const [fontFamily, setFontFamily] = useState<PdfFontFamily>("helvetica");
   const [fontBold, setFontBold] = useState<boolean>(false);
-  const [drawColor, setDrawColor] = useState<string>("#ef4444");
+  const [drawColor, setDrawColor] = useState<string>("#06b6d4");
   const [strokeWidth, setStrokeWidth] = useState<number>(3);
   const [highlightColor, setHighlightColor] = useState<string>("#facc15");
   const [showSignatureModal, setShowSignatureModal] = useState<boolean>(false);
@@ -144,13 +146,12 @@ export function PdfEditorModule() {
 
   const currentPage = pages[selectedPageIdx] ?? null;
 
-  // Total original input bytes across loaded PDFs
   const totalInputBytes = Array.from(sourceDocsRef.current.values()).reduce(
     (acc, d) => acc + d.bytes.byteLength,
     0
   );
 
-  // Load & append one or more PDF files (supports Merge PDFs seamlessly!)
+  // Load & append one or more PDF files
   const handlePdfFilesAccepted = useCallback(
     async (accepted: File[]) => {
       if (accepted.length === 0) return;
@@ -248,7 +249,6 @@ export function PdfEditorModule() {
     revokeUrl,
   ]);
 
-  // Rotate a page and refresh its thumbnail
   const rotatePage = async (idx: number, deltaDeg: number) => {
     const target = pages[idx];
     if (!target) return;
@@ -289,7 +289,7 @@ export function PdfEditorModule() {
     if (pages.length <= 1) {
       setStatusBanner({
         tone: "error",
-        text: "A document must keep at least 1 page. Use Clear Workspace to close.",
+        text: "A document must keep at least 1 page. Use Close PDF to clear.",
       });
       return;
     }
@@ -315,23 +315,23 @@ export function PdfEditorModule() {
     [selectedPageIdx]
   );
 
-  const updateCurrentAnnotation = (
-    id: string,
-    updater: (ann: PdfAnnotation) => PdfAnnotation
-  ) => {
-    setPages((prev) =>
-      prev.map((p, i) =>
-        i === selectedPageIdx
-          ? {
-              ...p,
-              annotations: p.annotations.map((a) =>
-                a.id === id ? updater(a) : a
-              ),
-            }
-          : p
-      )
-    );
-  };
+  const updateCurrentAnnotation = useCallback(
+    (id: string, updater: (ann: PdfAnnotation) => PdfAnnotation) => {
+      setPages((prev) =>
+        prev.map((p, i) =>
+          i === selectedPageIdx
+            ? {
+                ...p,
+                annotations: p.annotations.map((a) =>
+                  a.id === id ? updater(a) : a
+                ),
+              }
+            : p
+        )
+      );
+    },
+    [selectedPageIdx]
+  );
 
   const removeAnnotation = (id: string) => {
     setPages((prev) =>
@@ -355,7 +355,6 @@ export function PdfEditorModule() {
     );
   };
 
-  // Insert Image onto current page
   const handleInsertImageOverlay = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -399,7 +398,10 @@ export function PdfEditorModule() {
       new Blob([new Uint8Array(sig.bytes)], { type: sig.mimeType })
     );
     const nw = 0.26;
-    const nh = Math.min(0.22, (nw * mainPageAspect) / Math.max(0.5, sig.aspectRatio));
+    const nh = Math.min(
+      0.22,
+      (nw * mainPageAspect) / Math.max(0.5, sig.aspectRatio)
+    );
     addAnnotationToCurrentPage({
       id: uid("ann_sig"),
       kind: "signature",
@@ -414,7 +416,6 @@ export function PdfEditorModule() {
     setTool("select");
   };
 
-  // Pointer coordinates normalized [0..1] inside pageContainerRef
   const getNormCoords = (clientX: number, clientY: number) => {
     const el = pageContainerRef.current;
     if (!el) return { nx: 0, ny: 0 };
@@ -435,7 +436,7 @@ export function PdfEditorModule() {
         kind: "text",
         nx,
         ny,
-        text: "Double-click or edit text",
+        text: "Click above to edit text",
         fontSize,
         fontFamily,
         bold: fontBold,
@@ -466,10 +467,12 @@ export function PdfEditorModule() {
     if (draggingAnn) {
       updateCurrentAnnotation(draggingAnn.id, (ann) => {
         if (ann.kind === "draw") return ann;
+        const maxNx = "nw" in ann ? Math.max(0, 1 - ann.nw) : 0.94;
+        const maxNy = "nh" in ann ? Math.max(0, 1 - ann.nh) : 0.95;
         return {
           ...ann,
-          nx: Math.max(0, Math.min(0.96, nx - draggingAnn.offsetX)),
-          ny: Math.max(0, Math.min(0.96, ny - draggingAnn.offsetY)),
+          nx: Math.max(0, Math.min(maxNx, nx - draggingAnn.offsetX)),
+          ny: Math.max(0, Math.min(maxNy, ny - draggingAnn.offsetY)),
         };
       });
       return;
@@ -485,7 +488,7 @@ export function PdfEditorModule() {
     }
   };
 
-  const handleOverlayMouseUp = () => {
+  const handleOverlayMouseUp = useCallback(() => {
     if (draggingAnn) {
       setDraggingAnn(null);
       return;
@@ -520,8 +523,26 @@ export function PdfEditorModule() {
         strokeWidth,
       });
     }
-    setDraftStroke([]);
-  };
+    if (draftStroke.length > 0) {
+      setDraftStroke([]);
+    }
+  }, [
+    addAnnotationToCurrentPage,
+    draftBox,
+    draftStroke,
+    draggingAnn,
+    drawColor,
+    highlightColor,
+    strokeWidth,
+    tool,
+  ]);
+
+  // Ensure mouseup outside the PDF page border cleanly finalizes drags/strokes
+  useEffect(() => {
+    if (!draggingAnn && !draftBox && draftStroke.length === 0) return;
+    window.addEventListener("mouseup", handleOverlayMouseUp);
+    return () => window.removeEventListener("mouseup", handleOverlayMouseUp);
+  }, [draftBox, draftStroke.length, draggingAnn, handleOverlayMouseUp]);
 
   const getSourceBytesMap = () => {
     const map = new Map<string, Uint8Array>();
@@ -529,7 +550,7 @@ export function PdfEditorModule() {
     return map;
   };
 
-  // Export Edited PDF (with optional irreversible Burn-In Redactions!)
+  // Export Edited PDF (selectively flattening ONLY redacted pages when enabled)
   const handleExportPdf = async () => {
     if (pages.length === 0) return;
     setBusyLabel("Building edited PDF...");
@@ -540,26 +561,32 @@ export function PdfEditorModule() {
         useObjectStreams: true,
       });
 
-      const hasRedactions = pages.some((p) =>
-        p.annotations.some((a) => a.kind === "redact")
-      );
-      if (flattenRedactions && hasRedactions) {
-        setBusyLabel("Burning in redactions into flat secure pages...");
+      const redactedIndices = pages
+        .map((p, idx) =>
+          p.annotations.some((a) => a.kind === "redact") ? idx : -1
+        )
+        .filter((idx) => idx >= 0);
+
+      if (flattenRedactions && redactedIndices.length > 0) {
+        setBusyLabel("Burning in redacted pages while keeping others vector...");
         const tempProxy = await loadPdfDocumentProxy(outBytes);
-        const rasterPages = [];
-        for (let i = 0; i < tempProxy.numPages; i++) {
-          const r = await renderPdfPageToBlob(tempProxy, i, {
+        const replacements = new Map<number, RasterizedPageInput>();
+        for (const pageIndex of redactedIndices) {
+          const r = await renderPdfPageToBlob(tempProxy, pageIndex, {
             scale: 2.0,
             mimeType: "image/jpeg",
             quality: 0.9,
           });
-          rasterPages.push({
+          replacements.set(pageIndex, {
             jpegBytes: new Uint8Array(await r.blob.arrayBuffer()),
             widthPt: r.widthPt,
             heightPt: r.heightPt,
           });
         }
-        outBytes = await buildRasterizedPdf(rasterPages);
+        outBytes = await replacePagesWithRasterizedBitmaps(
+          outBytes,
+          replacements
+        );
       }
 
       const blob = new Blob([new Uint8Array(outBytes)], {
@@ -580,7 +607,6 @@ export function PdfEditorModule() {
     }
   };
 
-  // Extract Specific Page Range
   const handleExtractRange = async () => {
     if (pages.length === 0) return;
     try {
@@ -591,7 +617,10 @@ export function PdfEditorModule() {
       const blob = new Blob([new Uint8Array(outBytes)], {
         type: "application/pdf",
       });
-      triggerDownload(blob, `zeroframes_extracted_${rangeInput.replace(/\s+/g, "")}.pdf`);
+      triggerDownload(
+        blob,
+        `zeroframes_extracted_${rangeInput.replace(/\s+/g, "")}.pdf`
+      );
       setStatusBanner({
         tone: "success",
         text: `Extracted ${selected.length} page(s) (${formatBytes(blob.size)})`,
@@ -606,7 +635,6 @@ export function PdfEditorModule() {
     }
   };
 
-  // Split Every Page into Individual PDFs (.zip)
   const handleSplitAllZip = async () => {
     if (pages.length === 0) return;
     try {
@@ -630,7 +658,6 @@ export function PdfEditorModule() {
     }
   };
 
-  // Compress PDF
   const handleCompressPdf = async () => {
     if (pages.length === 0) return;
     setBusyLabel("Compressing PDF...");
@@ -681,10 +708,11 @@ export function PdfEditorModule() {
     }
   };
 
-  // PDF -> Images (PNG / JPG)
   const handleExportPdfToImages = async () => {
     if (pages.length === 0) return;
-    setBusyLabel(`Rendering ${pages.length} page(s) to ${pdfToImgFormat.toUpperCase()}...`);
+    setBusyLabel(
+      `Rendering ${pages.length} page(s) to ${pdfToImgFormat.toUpperCase()}...`
+    );
     try {
       const editedBytes = await buildEditedPdf(getSourceBytesMap(), pages);
       const proxy = await loadPdfDocumentProxy(editedBytes);
@@ -729,7 +757,6 @@ export function PdfEditorModule() {
     }
   };
 
-  // Images -> PDF Export
   const handleBuildImagesToPdf = async () => {
     if (imgCards.length === 0) return;
     setBusyLabel("Assembling multi-page PDF from images...");
@@ -768,14 +795,14 @@ export function PdfEditorModule() {
   return (
     <div className="space-y-5">
       {/* Top Mode Toggle + Busy / Status Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#060606] border border-white/10 rounded-2xl p-2">
         <div className="flex items-center gap-1.5">
           <button
             onClick={() => setWorkspaceMode("editor")}
             className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
               workspaceMode === "editor"
-                ? "bg-amber-500 text-neutral-950 shadow"
-                : "text-neutral-400 hover:text-white"
+                ? "bg-cyan-400 text-black shadow-[0_0_18px_rgba(34,211,238,0.25)]"
+                : "text-white/60 hover:text-white"
             }`}
           >
             <FileText className="w-4 h-4" />
@@ -785,8 +812,8 @@ export function PdfEditorModule() {
             onClick={() => setWorkspaceMode("images-to-pdf")}
             className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
               workspaceMode === "images-to-pdf"
-                ? "bg-amber-500 text-neutral-950 shadow"
-                : "text-neutral-400 hover:text-white"
+                ? "bg-cyan-400 text-black shadow-[0_0_18px_rgba(34,211,238,0.25)]"
+                : "text-white/60 hover:text-white"
             }`}
           >
             <Images className="w-4 h-4" />
@@ -795,7 +822,7 @@ export function PdfEditorModule() {
         </div>
 
         {busyLabel && (
-          <span className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-mono flex items-center gap-2">
+          <span className="px-3 py-1.5 rounded-lg bg-cyan-400/15 border border-cyan-400/40 text-cyan-300 text-xs font-mono flex items-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
             {busyLabel}
           </span>
@@ -805,8 +832,8 @@ export function PdfEditorModule() {
           <span
             className={`px-3 py-1.5 rounded-lg text-xs font-mono border ${
               statusBanner.tone === "success"
-                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                : "bg-red-500/15 border-red-500/30 text-red-300"
+                ? "bg-cyan-400/15 border-cyan-400/40 text-cyan-300"
+                : "bg-amber-400/15 border-amber-400/40 text-amber-300"
             }`}
           >
             {statusBanner.text}
@@ -817,13 +844,13 @@ export function PdfEditorModule() {
       {/* MODE 2: Images -> PDF Builder */}
       {workspaceMode === "images-to-pdf" ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-4 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-4">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
+          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-white">
               Document Layout
             </h2>
 
             <div className="space-y-2">
-              <label className="text-xs text-neutral-400 block">Page Size</label>
+              <label className="text-xs text-white/65 block">Page Size</label>
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
@@ -837,8 +864,8 @@ export function PdfEditorModule() {
                     onClick={() => setImgPageSize(s.id)}
                     className={`py-2 rounded-lg text-xs font-mono border ${
                       imgPageSize === s.id
-                        ? "bg-amber-500/20 border-amber-500 text-amber-300"
-                        : "bg-neutral-950 border-neutral-800 text-neutral-400"
+                        ? "bg-cyan-400 text-black border-cyan-400 font-semibold"
+                        : "bg-black border-white/15 text-white/65 hover:text-white"
                     }`}
                   >
                     {s.label}
@@ -849,7 +876,7 @@ export function PdfEditorModule() {
 
             {imgPageSize !== "fit" && (
               <div className="space-y-2">
-                <label className="text-xs text-neutral-400 block">
+                <label className="text-xs text-white/65 block">
                   Orientation
                 </label>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -859,8 +886,8 @@ export function PdfEditorModule() {
                       onClick={() => setImgOrientation(o)}
                       className={`py-2 rounded-lg text-xs font-mono capitalize border ${
                         imgOrientation === o
-                          ? "bg-neutral-800 border-neutral-600 text-white"
-                          : "bg-neutral-950 border-neutral-800 text-neutral-400"
+                          ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                          : "bg-black border-white/15 text-white/60 hover:text-white"
                       }`}
                     >
                       {o}
@@ -872,8 +899,8 @@ export function PdfEditorModule() {
 
             <div className="space-y-2">
               <div className="flex justify-between text-xs">
-                <span className="text-neutral-400">Page Margin</span>
-                <span className="font-mono text-amber-300">{imgMarginPt} pt</span>
+                <span className="text-white/65">Page Margin</span>
+                <span className="font-mono text-cyan-300">{imgMarginPt} pt</span>
               </div>
               <input
                 type="range"
@@ -882,17 +909,18 @@ export function PdfEditorModule() {
                 step={8}
                 value={imgMarginPt}
                 onChange={(e) => setImgMarginPt(Number(e.target.value))}
-                className="w-full accent-amber-500"
+                className="w-full accent-cyan-400"
               />
             </div>
 
             <button
               onClick={handleBuildImagesToPdf}
               disabled={imgCards.length === 0 || Boolean(busyLabel)}
-              className="w-full py-3 rounded-xl font-semibold text-sm bg-gradient-to-r from-amber-500 to-orange-500 text-neutral-950 hover:from-amber-400 hover:to-orange-400 disabled:opacity-40 flex items-center justify-center gap-2"
+              className="w-full py-3 rounded-xl font-semibold text-sm bg-cyan-400 text-black hover:bg-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.25)] disabled:opacity-35 flex items-center justify-center gap-2"
             >
               <Download className="w-4 h-4" />
-              Export {imgCards.length || ""} Image{imgCards.length === 1 ? "" : "s"} as PDF
+              Export {imgCards.length || ""} Image
+              {imgCards.length === 1 ? "" : "s"} as PDF
             </button>
           </div>
 
@@ -913,7 +941,7 @@ export function PdfEditorModule() {
               }}
               multiple
               compact={imgCards.length > 0}
-              accent="amber"
+              accent="cyan"
               title="Drop images to compile into a multi-page PDF"
               subtitle="Supports PNG, JPEG, and WebP with custom A4/Letter/Fit sizing"
               formatBadges={["PNG", "JPG", "WEBP"]}
@@ -924,9 +952,9 @@ export function PdfEditorModule() {
                 {imgCards.map((card, i) => (
                   <div
                     key={card.id}
-                    className="bg-neutral-900 border border-neutral-800 rounded-xl p-2.5 space-y-2"
+                    className="bg-[#060606] border border-white/15 rounded-xl p-2.5 space-y-2"
                   >
-                    <div className="flex items-center justify-between text-xs font-mono text-neutral-400">
+                    <div className="flex items-center justify-between text-xs font-mono text-white/65">
                       <span>Page {i + 1}</span>
                       <div className="flex items-center gap-1">
                         <button
@@ -939,7 +967,7 @@ export function PdfEditorModule() {
                             });
                           }}
                           disabled={i === 0}
-                          className="p-0.5 hover:text-white disabled:opacity-30"
+                          className="p-0.5 hover:text-cyan-300 disabled:opacity-30"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
@@ -953,7 +981,7 @@ export function PdfEditorModule() {
                             });
                           }}
                           disabled={i === imgCards.length - 1}
-                          className="p-0.5 hover:text-white disabled:opacity-30"
+                          className="p-0.5 hover:text-cyan-300 disabled:opacity-30"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
@@ -964,7 +992,7 @@ export function PdfEditorModule() {
                               prev.filter((x) => x.id !== card.id)
                             );
                           }}
-                          className="p-0.5 text-neutral-500 hover:text-red-400"
+                          className="p-0.5 text-white/45 hover:text-white"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -974,7 +1002,7 @@ export function PdfEditorModule() {
                     <img
                       src={card.previewUrl}
                       alt={card.file.name}
-                      className="w-full h-32 object-contain bg-neutral-950 rounded-lg"
+                      className="w-full h-32 object-contain bg-black rounded-lg border border-white/10"
                     />
                   </div>
                 ))}
@@ -983,12 +1011,11 @@ export function PdfEditorModule() {
           </div>
         </div>
       ) : pages.length === 0 ? (
-        /* Empty PDF Editor Dropzone */
         <DropzoneCard
           onFilesAccepted={handlePdfFilesAccepted}
           accept={{ "application/pdf": [".pdf"] }}
           multiple
-          accent="amber"
+          accent="cyan"
           title="Drop one or multiple PDFs to edit, merge, sign, or split"
           subtitle="Drop multiple PDFs together to merge them instantly into a single interactive page timeline"
           formatBadges={[
@@ -1005,7 +1032,7 @@ export function PdfEditorModule() {
         /* Active Full PDF Studio Workspace */
         <div className="space-y-4">
           {/* Top Annotation & Page Action Toolbar */}
-          <div className="bg-neutral-900/95 border border-neutral-800 rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-[#060606] border border-white/10 rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
@@ -1024,8 +1051,8 @@ export function PdfEditorModule() {
                     onClick={() => setTool(t.id)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all ${
                       active
-                        ? "bg-amber-500 text-neutral-950 font-semibold"
-                        : "text-neutral-300 hover:bg-neutral-800"
+                        ? "bg-cyan-400 text-black font-semibold"
+                        : "text-white/75 hover:bg-white/[0.06] hover:text-white"
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -1035,8 +1062,8 @@ export function PdfEditorModule() {
               })}
 
               {/* Insert Image Button */}
-              <label className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-300 hover:bg-neutral-800 flex items-center gap-1.5 cursor-pointer">
-                <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+              <label className="px-3 py-1.5 rounded-lg text-xs font-medium text-white/75 hover:bg-white/[0.06] hover:text-white flex items-center gap-1.5 cursor-pointer">
+                <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
                 Insert Image
                 <input
                   type="file"
@@ -1046,10 +1073,10 @@ export function PdfEditorModule() {
                 />
               </label>
 
-              {/* Signature Button */}
+              {/* Special Gold Accent: Digital Signature Seal */}
               <button
                 onClick={() => setShowSignatureModal(true)}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-300 hover:bg-neutral-800 flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400/10 border border-amber-400/40 text-amber-300 hover:bg-amber-400/20 flex items-center gap-1.5"
               >
                 <FileSignature className="w-3.5 h-3.5 text-amber-400" />
                 Sign
@@ -1059,7 +1086,7 @@ export function PdfEditorModule() {
                 onClick={undoLastAnnotation}
                 disabled={!currentPage || currentPage.annotations.length === 0}
                 title="Undo last overlay on current page"
-                className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-neutral-800 disabled:opacity-30"
+                className="p-1.5 rounded-lg text-white/55 hover:text-white hover:bg-white/10 disabled:opacity-30"
               >
                 <Undo2 className="w-4 h-4" />
               </button>
@@ -1067,7 +1094,7 @@ export function PdfEditorModule() {
 
             {/* Right Toolbar: Merge PDF + Zoom + Clear */}
             <div className="flex items-center gap-1.5">
-              <label className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-neutral-800 text-amber-300 border border-amber-500/30 hover:bg-neutral-700 flex items-center gap-1.5 cursor-pointer">
+              <label className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-400/15 text-cyan-300 border border-cyan-400/40 hover:bg-cyan-400/25 flex items-center gap-1.5 cursor-pointer">
                 <FilePlus2 className="w-3.5 h-3.5" />
                 Merge PDF
                 <input
@@ -1085,19 +1112,19 @@ export function PdfEditorModule() {
                 />
               </label>
 
-              <div className="flex items-center bg-neutral-950 border border-neutral-800 rounded-lg px-1">
+              <div className="flex items-center bg-black border border-white/15 rounded-lg px-1">
                 <button
                   onClick={() => setZoom((z) => Math.max(60, z - 15))}
-                  className="p-1.5 text-neutral-400 hover:text-white"
+                  className="p-1.5 text-white/60 hover:text-cyan-300"
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
-                <span className="text-[11px] font-mono px-1.5 text-neutral-300">
+                <span className="text-[11px] font-mono px-1.5 text-white">
                   {zoom}%
                 </span>
                 <button
                   onClick={() => setZoom((z) => Math.min(180, z + 15))}
-                  className="p-1.5 text-neutral-400 hover:text-white"
+                  className="p-1.5 text-white/60 hover:text-cyan-300"
                 >
                   <ZoomIn className="w-3.5 h-3.5" />
                 </button>
@@ -1112,19 +1139,19 @@ export function PdfEditorModule() {
                   setMainPageUrl(null);
                   setSelectedPageIdx(0);
                 }}
-                className="px-2.5 py-1.5 rounded-lg text-xs text-neutral-400 hover:text-red-400 hover:bg-neutral-800"
+                className="px-2.5 py-1.5 rounded-lg text-xs text-white/55 hover:text-white hover:bg-white/10"
               >
                 Close PDF
               </button>
             </div>
           </div>
 
-          {/* Contextual Tool Property Strip (Text / Draw / Highlight / Selected Overlay) */}
+          {/* Contextual Tool Property Strip */}
           {(tool === "text" ||
             tool === "draw" ||
             tool === "highlight" ||
             selectedAnnotation) && (
-            <div className="bg-neutral-900/80 border border-neutral-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="bg-[#060606] border border-white/15 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
               {(tool === "text" || selectedAnnotation?.kind === "text") && (
                 <div className="flex flex-wrap items-center gap-3">
                   {selectedAnnotation?.kind === "text" && (
@@ -1136,7 +1163,7 @@ export function PdfEditorModule() {
                           a.kind === "text" ? { ...a, text: e.target.value } : a
                         )
                       }
-                      className="bg-neutral-950 border border-neutral-700 rounded-lg px-2.5 py-1 text-xs text-white w-56"
+                      className="bg-black border border-cyan-400/50 rounded-lg px-2.5 py-1 text-xs text-white w-56 focus:outline-none"
                     />
                   )}
                   <select
@@ -1154,7 +1181,7 @@ export function PdfEditorModule() {
                         );
                       }
                     }}
-                    className="bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 text-xs"
+                    className="bg-black border border-white/15 rounded-lg px-2 py-1 text-xs text-white"
                   >
                     <option value="helvetica">Helvetica (Sans)</option>
                     <option value="times">Times Roman (Serif)</option>
@@ -1179,7 +1206,7 @@ export function PdfEditorModule() {
                         );
                       }
                     }}
-                    className="w-16 bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 font-mono"
+                    className="w-16 bg-black border border-white/15 rounded-lg px-2 py-1 font-mono text-white"
                   />
 
                   <button
@@ -1201,8 +1228,8 @@ export function PdfEditorModule() {
                           ? selectedAnnotation.bold
                           : fontBold
                       )
-                        ? "bg-amber-500/20 border-amber-500 text-amber-300"
-                        : "bg-neutral-950 border-neutral-800 text-neutral-400"
+                        ? "bg-cyan-400 text-black border-cyan-400"
+                        : "bg-black border-white/15 text-white/65"
                     }`}
                   >
                     B
@@ -1232,36 +1259,36 @@ export function PdfEditorModule() {
 
               {tool === "draw" && (
                 <div className="flex items-center gap-3">
-                  <span className="text-neutral-400">Pen Color</span>
+                  <span className="text-white/65">Pen Color</span>
                   <input
                     type="color"
                     value={drawColor}
                     onChange={(e) => setDrawColor(e.target.value)}
                     className="w-7 h-7 rounded cursor-pointer bg-transparent"
                   />
-                  <span className="text-neutral-400">Thickness</span>
+                  <span className="text-white/65">Thickness</span>
                   <input
                     type="range"
                     min={1}
                     max={12}
                     value={strokeWidth}
                     onChange={(e) => setStrokeWidth(Number(e.target.value))}
-                    className="w-28 accent-amber-500"
+                    className="w-28 accent-cyan-400"
                   />
                 </div>
               )}
 
               {tool === "highlight" && (
                 <div className="flex items-center gap-2">
-                  <span className="text-neutral-400">Highlighter Swatch:</span>
-                  {["#facc15", "#4ade80", "#38bdf8", "#f472b6"].map((sw) => (
+                  <span className="text-white/65">Highlighter Swatch:</span>
+                  {["#facc15", "#22d3ee", "#ffffff", "#fbbf24"].map((sw) => (
                     <button
                       key={sw}
                       onClick={() => setHighlightColor(sw)}
                       className={`w-6 h-6 rounded-full border-2 ${
                         highlightColor === sw
-                          ? "border-white scale-110"
-                          : "border-neutral-700"
+                          ? "border-cyan-400 scale-110"
+                          : "border-white/25"
                       }`}
                       style={{ backgroundColor: sw }}
                     />
@@ -1272,7 +1299,7 @@ export function PdfEditorModule() {
               {(selectedAnnotation?.kind === "image" ||
                 selectedAnnotation?.kind === "signature") && (
                 <div className="flex items-center gap-3">
-                  <span className="text-neutral-400">Overlay Size:</span>
+                  <span className="text-white/65">Overlay Size:</span>
                   <input
                     type="range"
                     min={8}
@@ -1289,7 +1316,7 @@ export function PdfEditorModule() {
                           : a
                       );
                     }}
-                    className="w-36 accent-amber-500"
+                    className="w-36 accent-cyan-400"
                   />
                 </div>
               )}
@@ -1297,7 +1324,7 @@ export function PdfEditorModule() {
               {selectedAnnotation && (
                 <button
                   onClick={() => removeAnnotation(selectedAnnotation.id)}
-                  className="px-2.5 py-1 rounded-lg bg-red-500/15 border border-red-500/30 text-red-300 hover:bg-red-500/25 flex items-center gap-1 ml-auto"
+                  className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/20 text-white hover:border-cyan-400 hover:text-cyan-300 flex items-center gap-1 ml-auto"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Delete Selected Overlay
                 </button>
@@ -1305,11 +1332,11 @@ export function PdfEditorModule() {
             </div>
           )}
 
-          {/* 3-Column Studio Layout: Thumbnails | Interactive Page Canvas | Export & Page Tools */}
+          {/* 3-Column Studio Layout */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Left Thumbnail Sidebar (Drag-and-Drop Reorder, Rotate, Delete) */}
-            <div className="lg:col-span-3 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-3 max-h-[72vh] overflow-y-auto space-y-2.5">
-              <div className="flex items-center justify-between px-1 pb-1 border-b border-neutral-800 text-xs font-mono text-neutral-400">
+            {/* Left Thumbnail Sidebar */}
+            <div className="lg:col-span-3 bg-[#060606] border border-white/10 rounded-2xl p-3 max-h-[72vh] overflow-y-auto space-y-2.5">
+              <div className="flex items-center justify-between px-1 pb-1 border-b border-white/10 text-xs font-mono text-white/55">
                 <span>PAGES ({pages.length})</span>
                 <span>Drag to reorder</span>
               </div>
@@ -1331,13 +1358,13 @@ export function PdfEditorModule() {
                     onClick={() => setSelectedPageIdx(idx)}
                     className={`rounded-xl p-2 border transition-all cursor-pointer ${
                       isSelected
-                        ? "bg-neutral-800/90 border-amber-500/70 shadow"
-                        : "bg-neutral-950/70 border-neutral-800 hover:border-neutral-700"
+                        ? "bg-[#091114] border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.12)]"
+                        : "bg-black border-white/10 hover:border-white/30"
                     }`}
                   >
-                    <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400 mb-1.5">
-                      <span className="flex items-center gap-1 text-neutral-200 font-semibold">
-                        <GripVertical className="w-3.5 h-3.5 text-neutral-600" />
+                    <div className="flex items-center justify-between text-[11px] font-mono text-white/60 mb-1.5">
+                      <span className="flex items-center gap-1 text-white font-semibold">
+                        <GripVertical className="w-3.5 h-3.5 text-white/35" />
                         Page {idx + 1}
                       </span>
                       <div
@@ -1347,21 +1374,21 @@ export function PdfEditorModule() {
                         <button
                           onClick={() => rotatePage(idx, -90)}
                           title="Rotate 90° CCW"
-                          className="p-1 rounded hover:bg-neutral-700 hover:text-white"
+                          className="p-1 rounded hover:bg-white/10 hover:text-cyan-300"
                         >
                           <RotateCcw className="w-3 h-3" />
                         </button>
                         <button
                           onClick={() => rotatePage(idx, 90)}
                           title="Rotate 90° CW"
-                          className="p-1 rounded hover:bg-neutral-700 hover:text-white"
+                          className="p-1 rounded hover:bg-white/10 hover:text-cyan-300"
                         >
                           <RotateCw className="w-3 h-3" />
                         </button>
                         <button
                           onClick={() => deletePage(idx)}
                           title="Delete page"
-                          className="p-1 rounded hover:bg-red-500/20 text-neutral-500 hover:text-red-400"
+                          className="p-1 rounded hover:bg-white/10 text-white/45 hover:text-white"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -1373,14 +1400,14 @@ export function PdfEditorModule() {
                       <img
                         src={thumbUrls[p.id]}
                         alt={`Page ${idx + 1}`}
-                        className="w-full h-36 object-contain bg-neutral-900 rounded border border-neutral-800"
+                        className="w-full h-36 object-contain bg-black rounded border border-white/10"
                       />
                     )}
 
-                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-neutral-500 truncate">
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-white/45 truncate">
                       <span className="truncate">{p.sourceDocName}</span>
                       {p.annotations.length > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono">
+                        <span className="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/35 font-mono">
                           {p.annotations.length} edit
                           {p.annotations.length > 1 ? "s" : ""}
                         </span>
@@ -1392,7 +1419,7 @@ export function PdfEditorModule() {
             </div>
 
             {/* Center Interactive WYSIWYG Page Canvas */}
-            <div className="lg:col-span-6 bg-neutral-950 border border-neutral-800 rounded-2xl p-4 max-h-[72vh] overflow-auto flex justify-center items-start">
+            <div className="lg:col-span-6 bg-black border border-white/15 rounded-2xl p-4 max-h-[72vh] overflow-auto flex justify-center items-start">
               {mainPageUrl && currentPage ? (
                 <div
                   ref={pageContainerRef}
@@ -1400,7 +1427,7 @@ export function PdfEditorModule() {
                   onMouseMove={handleOverlayMouseMove}
                   onMouseUp={handleOverlayMouseUp}
                   style={{ width: `${zoom}%`, maxWidth: "820px" }}
-                  className={`relative select-none shadow-2xl border border-neutral-700 bg-white ${
+                  className={`relative select-none shadow-2xl border border-white/25 bg-white ${
                     tool === "text"
                       ? "cursor-text"
                       : tool === "select"
@@ -1408,7 +1435,6 @@ export function PdfEditorModule() {
                         : "cursor-crosshair"
                   }`}
                 >
-                  {/* Base Rendered PDF Page */}
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={mainPageUrl}
@@ -1452,7 +1478,7 @@ export function PdfEditorModule() {
                     )}
                   </svg>
 
-                  {/* Interactive Box / Text / Image / Signature Overlays */}
+                  {/* Interactive Overlays */}
                   {currentPage.annotations.map((ann) => {
                     if (ann.kind === "draw") return null;
                     const isSel = ann.id === selectedAnnId;
@@ -1484,10 +1510,10 @@ export function PdfEditorModule() {
                             opacity: ann.kind === "redact" ? 1 : 0.36,
                           }}
                           className={`absolute cursor-move ${
-                            isSel ? "ring-2 ring-amber-400" : ""
+                            isSel ? "ring-2 ring-cyan-400" : ""
                           } ${
                             ann.kind === "redact"
-                              ? "border border-red-500/70"
+                              ? "border border-amber-400/80"
                               : ""
                           }`}
                         />
@@ -1526,8 +1552,8 @@ export function PdfEditorModule() {
                           }}
                           className={`absolute cursor-move whitespace-pre px-1 rounded ${
                             isSel
-                              ? "ring-2 ring-amber-500 bg-amber-500/10"
-                              : "hover:ring-1 hover:ring-blue-400"
+                              ? "ring-2 ring-cyan-500 bg-cyan-400/15"
+                              : "hover:ring-1 hover:ring-cyan-400"
                           }`}
                         >
                           {ann.text}
@@ -1560,8 +1586,8 @@ export function PdfEditorModule() {
                           }}
                           className={`absolute cursor-move ${
                             isSel
-                              ? "ring-2 ring-amber-500"
-                              : "hover:ring-1 hover:ring-blue-400"
+                              ? "ring-2 ring-cyan-500"
+                              : "hover:ring-1 hover:ring-cyan-400"
                           }`}
                         >
                           {ann.previewUrl && (
@@ -1591,13 +1617,13 @@ export function PdfEditorModule() {
                           tool === "redact" ? "#000000" : highlightColor,
                         opacity: tool === "redact" ? 0.92 : 0.38,
                       }}
-                      className="absolute border border-dashed border-amber-400 pointer-events-none"
+                      className="absolute border border-dashed border-cyan-400 pointer-events-none"
                     />
                   )}
                 </div>
               ) : (
-                <div className="py-24 flex items-center gap-2 text-neutral-500">
-                  <Loader2 className="w-5 h-5 animate-spin text-amber-400" />
+                <div className="py-24 flex items-center gap-2 text-white/55">
+                  <Loader2 className="w-5 h-5 animate-spin text-cyan-400" />
                   <span>Rendering crisp PDF page...</span>
                 </div>
               )}
@@ -1606,17 +1632,17 @@ export function PdfEditorModule() {
             {/* Right Export, Split, Compress & Convert Panel */}
             <div className="lg:col-span-3 space-y-4">
               {/* 1. Save Edited / Merged PDF */}
-              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300">
+              <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
                   Export Edited PDF
                 </h3>
 
-                <label className="flex items-start gap-2 text-[11px] text-neutral-400 cursor-pointer">
+                <label className="flex items-start gap-2 text-[11px] text-white/60 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={flattenRedactions}
                     onChange={(e) => setFlattenRedactions(e.target.checked)}
-                    className="mt-0.5 accent-amber-500 rounded"
+                    className="mt-0.5 accent-cyan-400 rounded"
                   />
                   <span>
                     Flatten & burn-in redacted pages (destroys selectable text beneath blackout boxes)
@@ -1626,7 +1652,7 @@ export function PdfEditorModule() {
                 <button
                   onClick={handleExportPdf}
                   disabled={Boolean(busyLabel)}
-                  className="w-full py-2.5 px-3 rounded-xl font-semibold text-xs bg-gradient-to-r from-amber-500 to-orange-500 text-neutral-950 hover:from-amber-400 hover:to-orange-400 transition-all flex items-center justify-center gap-2"
+                  className="w-full py-2.5 px-3 rounded-xl font-semibold text-xs bg-cyan-400 text-black hover:bg-cyan-300 shadow-[0_0_20px_rgba(34,211,238,0.22)] transition-all flex items-center justify-center gap-2"
                 >
                   <Download className="w-4 h-4" />
                   Download Edited PDF
@@ -1634,9 +1660,9 @@ export function PdfEditorModule() {
               </div>
 
               {/* 2. Split / Extract Page Ranges */}
-              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
-                  <Scissors className="w-3.5 h-3.5 text-amber-400" />
+              <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-1.5">
+                  <Scissors className="w-3.5 h-3.5 text-cyan-400" />
                   Split & Extract Pages
                 </h3>
                 <input
@@ -1644,20 +1670,20 @@ export function PdfEditorModule() {
                   value={rangeInput}
                   onChange={(e) => setRangeInput(e.target.value)}
                   placeholder="e.g. 1-3, 5"
-                  className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                  className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
                 />
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     onClick={handleExtractRange}
                     disabled={Boolean(busyLabel)}
-                    className="py-2 px-2 rounded-lg text-[11px] font-medium bg-neutral-800 text-neutral-200 hover:bg-neutral-700"
+                    className="py-2 px-2 rounded-lg text-[11px] font-medium bg-white/5 border border-white/15 text-white hover:border-cyan-400/50 hover:text-cyan-300 transition-colors"
                   >
                     Extract Range
                   </button>
                   <button
                     onClick={handleSplitAllZip}
                     disabled={Boolean(busyLabel)}
-                    className="py-2 px-2 rounded-lg text-[11px] font-medium bg-neutral-800 text-neutral-200 hover:bg-neutral-700"
+                    className="py-2 px-2 rounded-lg text-[11px] font-semibold bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 transition-colors"
                   >
                     Split All (.zip)
                   </button>
@@ -1665,9 +1691,9 @@ export function PdfEditorModule() {
               </div>
 
               {/* 3. Compress PDF */}
-              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
-                  <Minimize2 className="w-3.5 h-3.5 text-emerald-400" />
+              <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-1.5">
+                  <Minimize2 className="w-3.5 h-3.5 text-cyan-400" />
                   Compress PDF
                 </h3>
                 <select
@@ -1677,7 +1703,7 @@ export function PdfEditorModule() {
                       e.target.value as "lossless" | "medium" | "extreme"
                     )
                   }
-                  className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs text-neutral-200"
+                  className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-cyan-400 focus:outline-none"
                 >
                   <option value="lossless">Lossless Stream & Metadata Strip</option>
                   <option value="medium">Medium Compression (135 DPI)</option>
@@ -1686,16 +1712,16 @@ export function PdfEditorModule() {
                 <button
                   onClick={handleCompressPdf}
                   disabled={Boolean(busyLabel)}
-                  className="w-full py-2 rounded-lg text-xs font-medium bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30"
+                  className="w-full py-2 rounded-lg text-xs font-semibold bg-cyan-400/15 border border-cyan-400/45 text-cyan-300 hover:bg-cyan-400 hover:text-black transition-colors"
                 >
                   Compress & Download
                 </button>
               </div>
 
               {/* 4. PDF -> Images (PNG / JPG) */}
-              <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
-                  <Images className="w-3.5 h-3.5 text-blue-400" />
+              <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-1.5">
+                  <Images className="w-3.5 h-3.5 text-cyan-400" />
                   PDF → Images
                 </h3>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -1704,7 +1730,7 @@ export function PdfEditorModule() {
                     onChange={(e) =>
                       setPdfToImgFormat(e.target.value as "png" | "jpeg")
                     }
-                    className="bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs font-mono"
+                    className="bg-black border border-white/15 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
                   >
                     <option value="png">PNG</option>
                     <option value="jpeg">JPG</option>
@@ -1712,7 +1738,7 @@ export function PdfEditorModule() {
                   <select
                     value={pdfToImgScale}
                     onChange={(e) => setPdfToImgScale(Number(e.target.value))}
-                    className="bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs font-mono"
+                    className="bg-black border border-white/15 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
                   >
                     <option value={1}>1x (72 DPI)</option>
                     <option value={2}>2x (144 DPI)</option>
@@ -1722,7 +1748,7 @@ export function PdfEditorModule() {
                 <button
                   onClick={handleExportPdfToImages}
                   disabled={Boolean(busyLabel)}
-                  className="w-full py-2 rounded-lg text-xs font-medium bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30"
+                  className="w-full py-2 rounded-lg text-xs font-semibold bg-white/5 border border-white/20 text-white hover:border-cyan-400 hover:text-cyan-300 transition-colors"
                 >
                   Export Pages as {pdfToImgFormat.toUpperCase()}
                 </button>

@@ -6,6 +6,7 @@ import {
   buildEditedPdf,
   convertImagesToPdf,
   parsePageRanges,
+  replacePagesWithRasterizedBitmaps,
   splitPdfIntoSinglePages,
   type EditablePdfPage,
 } from "@/lib/pdf/pdfEngine";
@@ -174,4 +175,57 @@ test("convertImagesToPdf builds multi-page A4 and Fit-to-Image PDFs", async () =
   const loaded = await PDFDocument.load(a4Pdf);
   assert.equal(loaded.getPageCount(), 2);
   assert.equal(Math.round(loaded.getPage(0).getWidth()), 595);
+});
+
+test("PDF Engine sanitizes non-WinAnsi Unicode text without crashing and selectively flattens redacted pages", async () => {
+  const basePdf = await makeSamplePdf(2, "SecDoc");
+  const sources = new Map<string, Uint8Array>([["sec", basePdf]]);
+
+  const pages: EditablePdfPage[] = [
+    {
+      id: "p1",
+      sourceDocId: "sec",
+      sourceDocName: "sec.pdf",
+      sourcePageIndex: 0,
+      addedRotation: 0,
+      annotations: [
+        {
+          id: "u1",
+          kind: "text",
+          nx: 0.1,
+          ny: 0.2,
+          text: "Smart “Quotes” — Arrow → Emoji 🚀 Done…",
+          fontSize: 14,
+          fontFamily: "helvetica",
+          color: "#000000",
+        },
+      ],
+    },
+    {
+      id: "p2",
+      sourceDocId: "sec",
+      sourceDocName: "sec.pdf",
+      sourcePageIndex: 1,
+      addedRotation: 0,
+      annotations: [],
+    },
+  ];
+
+  const edited = await buildEditedPdf(sources, pages);
+  assert.ok(edited.byteLength > 200);
+
+  const flatJpg = new Uint8Array(
+    await sharp({
+      create: { width: 400, height: 600, channels: 3, background: "#000000" },
+    })
+      .jpeg()
+      .toBuffer()
+  );
+
+  const selectivelyFlattened = await replacePagesWithRasterizedBitmaps(
+    edited,
+    new Map([[0, { jpegBytes: flatJpg, widthPt: 400, heightPt: 600 }]])
+  );
+  const check = await PDFDocument.load(selectivelyFlattened);
+  assert.equal(check.getPageCount(), 2);
 });

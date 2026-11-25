@@ -85,10 +85,14 @@ export function ImageConverterModule() {
   );
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const batchCancelledRef = useRef<boolean>(false);
 
   // Generate browser-compatible preview URL (handles HEIC/TIFF via quick server preview)
   const ensureBrowserPreview = useCallback(
-    async (file: File, fallbackUrl: string): Promise<{ url: string; w?: number; h?: number }> => {
+    async (
+      file: File,
+      fallbackUrl: string
+    ): Promise<{ url: string; w?: number; h?: number }> => {
       const ext = getFileExtension(file.name);
       const needsServerPreview = ["heic", "heif", "tif", "tiff"].includes(ext);
 
@@ -111,17 +115,22 @@ export function ImageConverterModule() {
         fd.append("file", file);
         fd.append("targetFormat", "webp");
         fd.append("quality", "80");
-        const res = await fetch("/api/image/convert", { method: "POST", body: fd });
+        const res = await fetch("/api/image/convert", {
+          method: "POST",
+          body: fd,
+        });
         if (!res.ok) return { url: fallbackUrl };
         const w = Number(res.headers.get("X-Image-Width")) || undefined;
         const h = Number(res.headers.get("X-Image-Height")) || undefined;
         const blob = await res.blob();
-        return { url: createUrl(blob), w, h };
+        const previewUrl = createUrl(blob);
+        revokeUrl(fallbackUrl);
+        return { url: previewUrl, w, h };
       } catch {
         return { url: fallbackUrl };
       }
     },
-    [createUrl]
+    [createUrl, revokeUrl]
   );
 
   const handleFilesAccepted = useCallback(
@@ -144,7 +153,6 @@ export function ImageConverterModule() {
 
       setItems((prev) => [...prev, ...newEntries]);
 
-      // Probe dimensions / HEIC-TIFF preview asynchronously without blocking UI
       for (const entry of newEntries) {
         const info = await ensureBrowserPreview(entry.file, entry.inputUrl!);
         setItems((prev) =>
@@ -168,7 +176,6 @@ export function ImageConverterModule() {
     [createUrl, ensureBrowserPreview, targetFormat]
   );
 
-  // Sync targetFormat pill on queued/unprocessed items when user changes format
   const handleSelectFormat = (fmt: TargetImageFormat) => {
     setTargetFormat(fmt);
     setItems((prev) =>
@@ -184,7 +191,6 @@ export function ImageConverterModule() {
     );
   };
 
-  // Auto-calculate proportional width/height when a reference image is in queue & lockAspectRatio is enabled
   const referenceMeta = items[0]?.meta;
   const handleWidthChange = (val: string) => {
     setWidthPx(val);
@@ -273,11 +279,14 @@ export function ImageConverterModule() {
         const outExt = res.headers.get("X-Output-Extension") || targetFormat;
         const outBlob = await res.blob();
 
-        // For TIFF output, generate a browser-displayable preview URL so thumbnail/slider works seamlessly
-        let displayUrl = createUrl(outBlob);
+        // Generate browser-displayable URL without leaking intermediate ObjectURLs
+        let displayUrl: string | null = null;
         if (outExt === "tiff") {
           const previewFd = new FormData();
-          previewFd.append("file", new File([outBlob], "out.tiff", { type: "image/tiff" }));
+          previewFd.append(
+            "file",
+            new File([outBlob], "out.tiff", { type: "image/tiff" })
+          );
           previewFd.append("targetFormat", "webp");
           previewFd.append("quality", "90");
           const prevRes = await fetch("/api/image/convert", {
@@ -287,6 +296,9 @@ export function ImageConverterModule() {
           if (prevRes && prevRes.ok) {
             displayUrl = createUrl(await prevRes.blob());
           }
+        }
+        if (!displayUrl) {
+          displayUrl = createUrl(outBlob);
         }
 
         const outFilename = replaceExtension(item.file.name, outExt);
@@ -300,7 +312,7 @@ export function ImageConverterModule() {
               status: "completed",
               progress: 100,
               outputBlob: outBlob,
-              outputUrl: displayUrl,
+              outputUrl: displayUrl!,
               outputSize: outBlob.size,
               outputFilename: outFilename,
               statusText:
@@ -318,7 +330,12 @@ export function ImageConverterModule() {
           setItems((prev) =>
             prev.map((it) =>
               it.id === item.id
-                ? { ...it, status: "cancelled", progress: 0, statusText: "Cancelled" }
+                ? {
+                    ...it,
+                    status: "cancelled",
+                    progress: 0,
+                    statusText: "Cancelled",
+                  }
                 : it
             )
           );
@@ -327,7 +344,13 @@ export function ImageConverterModule() {
           setItems((prev) =>
             prev.map((it) =>
               it.id === item.id
-                ? { ...it, status: "error", progress: 0, errorMessage: msg, statusText: undefined }
+                ? {
+                    ...it,
+                    status: "error",
+                    progress: 0,
+                    errorMessage: msg,
+                    statusText: undefined,
+                  }
                 : it
             )
           );
@@ -353,14 +376,14 @@ export function ImageConverterModule() {
   const handleConvertAll = async () => {
     const toProcess = items.filter((it) => it.status !== "processing");
     if (toProcess.length === 0) return;
+    batchCancelledRef.current = false;
     setIsBatchRunning(true);
-    // Process with bounded concurrency of 3 so UI stays buttery smooth
     const concurrency = 3;
     let index = 0;
     const workers = Array.from(
       { length: Math.min(concurrency, toProcess.length) },
       async () => {
-        while (index < toProcess.length) {
+        while (index < toProcess.length && !batchCancelledRef.current) {
           const current = toProcess[index++];
           await convertSingleItem(current);
         }
@@ -387,6 +410,7 @@ export function ImageConverterModule() {
   };
 
   const handleClearAll = () => {
+    batchCancelledRef.current = true;
     abortControllersRef.current.forEach((c) => c.abort());
     abortControllersRef.current.clear();
     revokeAll();
@@ -415,7 +439,6 @@ export function ImageConverterModule() {
     }
   };
 
-  // Aggregate size savings
   const totalBefore = completedItems.reduce((acc, i) => acc + i.inputSize, 0);
   const totalAfter = completedItems.reduce(
     (acc, i) => acc + (i.outputSize ?? i.inputSize),
@@ -428,20 +451,20 @@ export function ImageConverterModule() {
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Control Panel */}
-        <div className="lg:col-span-4 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-6">
+        <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300 flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-emerald-400" />
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-cyan-400" />
               Output Settings
             </h2>
-            <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded">
-              Sharp + Codec Engine
+            <span className="text-[11px] font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 px-2 py-0.5 rounded">
+              Sharp Engine
             </span>
           </div>
 
           {/* Target Format Grid */}
           <div className="space-y-2">
-            <label className="text-xs font-medium text-neutral-400">
+            <label className="text-xs font-medium text-white/65">
               Target Format
             </label>
             <div className="grid grid-cols-4 gap-1.5">
@@ -454,8 +477,8 @@ export function ImageConverterModule() {
                     title={fmt.desc}
                     className={`py-2 px-2 rounded-lg text-xs font-mono font-semibold transition-all border ${
                       active
-                        ? "bg-emerald-500/20 border-emerald-500 text-emerald-300 shadow-sm"
-                        : "bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-neutral-200 hover:border-neutral-700"
+                        ? "bg-cyan-400 text-black border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.25)]"
+                        : "bg-black border-white/15 text-white/70 hover:text-white hover:border-cyan-400/40"
                     }`}
                   >
                     {fmt.label}
@@ -463,7 +486,7 @@ export function ImageConverterModule() {
                 );
               })}
             </div>
-            <p className="text-[11px] text-neutral-500">
+            <p className="text-[11px] text-white/45">
               {OUTPUT_FORMATS.find((f) => f.id === targetFormat)?.desc}
             </p>
           </div>
@@ -471,10 +494,16 @@ export function ImageConverterModule() {
           {/* Quality / Compression Slider */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-neutral-400">
+              <label className="text-xs font-medium text-white/65">
                 Quality / Compression
               </label>
-              <span className="text-xs font-mono font-semibold text-emerald-400">
+              <span
+                className={`text-xs font-mono font-semibold ${
+                  quality === 100 || targetFormat === "bmp"
+                    ? "text-amber-300"
+                    : "text-cyan-300"
+                }`}
+              >
                 {targetFormat === "bmp" ? "Lossless Raw" : `${quality}%`}
               </span>
             </div>
@@ -485,7 +514,7 @@ export function ImageConverterModule() {
               value={quality}
               disabled={targetFormat === "bmp"}
               onChange={(e) => setQuality(Number(e.target.value))}
-              className="w-full accent-emerald-500 disabled:opacity-40 cursor-pointer"
+              className="w-full accent-cyan-400 disabled:opacity-40 cursor-pointer"
             />
             <div className="flex items-center justify-between gap-1 pt-0.5">
               {[
@@ -500,8 +529,10 @@ export function ImageConverterModule() {
                   onClick={() => setQuality(preset.val)}
                   className={`text-[10px] font-mono px-2 py-1 rounded border transition-colors ${
                     quality === preset.val
-                      ? "bg-neutral-800 border-neutral-600 text-white"
-                      : "bg-neutral-950 border-neutral-800 text-neutral-500 hover:text-neutral-300"
+                      ? preset.val === 100
+                        ? "bg-amber-400/15 border-amber-400/50 text-amber-300"
+                        : "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                      : "bg-black border-white/10 text-white/50 hover:text-white"
                   }`}
                 >
                   {preset.label}
@@ -511,13 +542,13 @@ export function ImageConverterModule() {
           </div>
 
           {/* Resize Controls */}
-          <div className="space-y-3 pt-2 border-t border-neutral-800/80">
+          <div className="space-y-3 pt-2 border-t border-white/10">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-neutral-400 flex items-center gap-1.5">
-                <Maximize2 className="w-3.5 h-3.5 text-blue-400" />
+              <label className="text-xs font-medium text-white/65 flex items-center gap-1.5">
+                <Maximize2 className="w-3.5 h-3.5 text-cyan-400" />
                 Resize Mode
               </label>
-              <div className="flex rounded-lg bg-neutral-950 border border-neutral-800 p-0.5 text-[11px]">
+              <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[11px]">
                 {(
                   [
                     { id: "none", label: "Original" },
@@ -530,8 +561,8 @@ export function ImageConverterModule() {
                     onClick={() => setResizeMode(m.id)}
                     className={`px-2 py-1 rounded-md font-medium transition-colors ${
                       resizeMode === m.id
-                        ? "bg-neutral-800 text-white"
-                        : "text-neutral-400 hover:text-neutral-200"
+                        ? "bg-cyan-400 text-black font-semibold"
+                        : "text-white/60 hover:text-white"
                     }`}
                   >
                     {m.label}
@@ -544,7 +575,7 @@ export function ImageConverterModule() {
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
                   <div className="flex-1">
-                    <span className="text-[10px] font-mono text-neutral-500 block mb-1">
+                    <span className="text-[10px] font-mono text-white/45 block mb-1">
                       WIDTH (PX)
                     </span>
                     <input
@@ -558,7 +589,7 @@ export function ImageConverterModule() {
                       }
                       value={widthPx}
                       onChange={(e) => handleWidthChange(e.target.value)}
-                      className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-3 py-1.5 text-sm font-mono text-white focus:outline-none focus:border-emerald-500"
+                      className="w-full bg-black border border-white/15 rounded-lg px-3 py-1.5 text-sm font-mono text-white focus:outline-none focus:border-cyan-400"
                     />
                   </div>
 
@@ -572,8 +603,8 @@ export function ImageConverterModule() {
                     }
                     className={`mt-5 p-2 rounded-lg border transition-colors ${
                       lockAspectRatio
-                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                        : "bg-neutral-950 border-neutral-800 text-neutral-500 hover:text-neutral-300"
+                        ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                        : "bg-black border-white/15 text-white/50 hover:text-white"
                     }`}
                   >
                     {lockAspectRatio ? (
@@ -584,7 +615,7 @@ export function ImageConverterModule() {
                   </button>
 
                   <div className="flex-1">
-                    <span className="text-[10px] font-mono text-neutral-500 block mb-1">
+                    <span className="text-[10px] font-mono text-white/45 block mb-1">
                       HEIGHT (PX)
                     </span>
                     <input
@@ -598,11 +629,11 @@ export function ImageConverterModule() {
                       }
                       value={heightPx}
                       onChange={(e) => handleHeightChange(e.target.value)}
-                      className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-3 py-1.5 text-sm font-mono text-white focus:outline-none focus:border-emerald-500"
+                      className="w-full bg-black border border-white/15 rounded-lg px-3 py-1.5 text-sm font-mono text-white focus:outline-none focus:border-cyan-400"
                     />
                   </div>
                 </div>
-                <p className="text-[11px] text-neutral-500">
+                <p className="text-[11px] text-white/45">
                   {lockAspectRatio
                     ? "Proportions locked — images fit cleanly without distortion."
                     : "Unlocked — images stretch to exact W × H pixels."}
@@ -613,8 +644,8 @@ export function ImageConverterModule() {
             {resizeMode === "percent" && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs font-mono">
-                  <span className="text-neutral-400">Scale Factor</span>
-                  <span className="text-blue-400 font-semibold">{scalePercent}%</span>
+                  <span className="text-white/65">Scale Factor</span>
+                  <span className="text-cyan-300 font-semibold">{scalePercent}%</span>
                 </div>
                 <input
                   type="range"
@@ -623,7 +654,7 @@ export function ImageConverterModule() {
                   step={5}
                   value={scalePercent}
                   onChange={(e) => setScalePercent(Number(e.target.value))}
-                  className="w-full accent-blue-500 cursor-pointer"
+                  className="w-full accent-cyan-400 cursor-pointer"
                 />
                 <div className="flex gap-1.5">
                   {[25, 50, 75, 100, 150, 200].map((pct) => (
@@ -632,8 +663,8 @@ export function ImageConverterModule() {
                       onClick={() => setScalePercent(pct)}
                       className={`flex-1 py-1 rounded text-[10px] font-mono border ${
                         scalePercent === pct
-                          ? "bg-blue-500/20 border-blue-500/40 text-blue-300"
-                          : "bg-neutral-950 border-neutral-800 text-neutral-500"
+                          ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                          : "bg-black border-white/10 text-white/50 hover:text-white"
                       }`}
                     >
                       {pct}%
@@ -645,19 +676,19 @@ export function ImageConverterModule() {
           </div>
 
           {/* EXIF Metadata Toggle */}
-          <div className="pt-2 border-t border-neutral-800/80">
+          <div className="pt-2 border-t border-white/10">
             <label className="flex items-center justify-between cursor-pointer group">
               <div className="flex items-center gap-2.5">
                 <ShieldCheck
                   className={`w-4 h-4 ${
-                    stripExif ? "text-emerald-400" : "text-neutral-500"
+                    stripExif ? "text-cyan-400" : "text-white/40"
                   }`}
                 />
                 <div>
-                  <span className="text-xs font-medium text-neutral-200 block">
+                  <span className="text-xs font-medium text-white block">
                     Strip EXIF & GPS Metadata
                   </span>
-                  <span className="text-[11px] text-neutral-500">
+                  <span className="text-[11px] text-white/45">
                     Auto-orients rotation, removes camera & location tags
                   </span>
                 </div>
@@ -666,7 +697,7 @@ export function ImageConverterModule() {
                 type="checkbox"
                 checked={stripExif}
                 onChange={(e) => setStripExif(e.target.checked)}
-                className="w-4 h-4 accent-emerald-500 rounded cursor-pointer"
+                className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
               />
             </label>
           </div>
@@ -675,7 +706,7 @@ export function ImageConverterModule() {
           <button
             onClick={handleConvertAll}
             disabled={items.length === 0 || isBatchRunning}
-            className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-gradient-to-r from-emerald-500 to-teal-500 text-neutral-950 hover:from-emerald-400 hover:to-teal-400 transition-all shadow-lg shadow-emerald-500/15 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-cyan-400 text-black hover:bg-cyan-300 transition-all shadow-[0_0_24px_rgba(34,211,238,0.25)] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center gap-2"
           >
             {isBatchRunning ? (
               <>
@@ -686,7 +717,11 @@ export function ImageConverterModule() {
               <>
                 <Play className="w-4 h-4 fill-current" />
                 <span>
-                  Convert {items.length > 0 ? `${items.length} Image${items.length > 1 ? "s" : ""}` : "Images"} to {targetFormat.toUpperCase()}
+                  Convert{" "}
+                  {items.length > 0
+                    ? `${items.length} Image${items.length > 1 ? "s" : ""}`
+                    : "Images"}{" "}
+                  to {targetFormat.toUpperCase()}
                 </span>
               </>
             )}
@@ -700,7 +735,7 @@ export function ImageConverterModule() {
             accept={ACCEPTED_IMAGE_TYPES}
             multiple
             compact={items.length > 0}
-            accent="emerald"
+            accent="cyan"
             title={
               items.length > 0
                 ? "Add more images to batch"
@@ -721,20 +756,20 @@ export function ImageConverterModule() {
 
           {/* Batch Telemetry & ZIP Bar */}
           {items.length > 0 && (
-            <div className="bg-neutral-900/90 border border-neutral-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-[#060606] border border-white/10 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 flex-wrap text-xs font-mono">
-                <span className="text-neutral-300 font-sans font-medium">
+                <span className="text-white font-sans font-medium">
                   Queue: {completedItems.length}/{items.length} completed
                 </span>
                 {batchDelta && (
-                  <span className="text-neutral-400">
+                  <span className="text-white/60">
                     {formatBytes(totalBefore)} →{" "}
                     <strong className="text-white">{formatBytes(totalAfter)}</strong>{" "}
                     <span
-                      className={`ml-1 px-1.5 py-0.5 rounded ${
+                      className={`ml-1 px-1.5 py-0.5 rounded border ${
                         batchDelta.tone === "positive"
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-amber-500/15 text-amber-300"
+                          ? "bg-cyan-400/15 border-cyan-400/35 text-cyan-300"
+                          : "bg-amber-400/15 border-amber-400/35 text-amber-300"
                       }`}
                     >
                       {batchDelta.label}
@@ -748,7 +783,7 @@ export function ImageConverterModule() {
                   <button
                     onClick={handleDownloadZip}
                     disabled={isZipping}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-black hover:bg-amber-300 transition-colors flex items-center gap-1.5 disabled:opacity-50 shadow-[0_0_16px_rgba(251,191,36,0.2)]"
                   >
                     {isZipping ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -760,8 +795,7 @@ export function ImageConverterModule() {
                 )}
                 <button
                   onClick={handleClearAll}
-                  disabled={isBatchRunning}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-neutral-800 text-neutral-300 hover:text-red-300 hover:bg-neutral-700 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 border border-white/15 text-white/75 hover:text-white hover:border-white/35 transition-colors flex items-center gap-1.5"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Clear</span>
@@ -792,21 +826,21 @@ export function ImageConverterModule() {
 
       {/* Interactive Before / After Visual Comparison Modal */}
       {inspectItem && inspectItem.inputUrl && inspectItem.outputUrl && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-neutral-900 border border-neutral-800 rounded-2xl max-w-4xl w-full p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <Sparkles className="w-4 h-4 text-emerald-400" />
+                <Sparkles className="w-4 h-4 text-amber-400" />
                 <h3 className="text-base font-semibold text-white">
                   Before / After Visual & Size Inspector
                 </h3>
-                <span className="text-xs font-mono text-neutral-400">
+                <span className="text-xs font-mono text-cyan-300">
                   {inspectItem.file.name}
                 </span>
               </div>
               <button
                 onClick={() => setInspectItem(null)}
-                className="p-1.5 rounded-lg bg-neutral-800 text-neutral-400 hover:text-white"
+                className="p-1.5 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -819,8 +853,10 @@ export function ImageConverterModule() {
               afterLabel={`Output ${inspectItem.targetFormat} (${formatBytes(inspectItem.outputSize)})`}
             />
 
-            <div className="flex items-center justify-between text-xs text-neutral-400 pt-1">
-              <span>Drag the center handle or press Left/Right arrow keys to inspect compression fidelity.</span>
+            <div className="flex items-center justify-between text-xs text-white/60 pt-1">
+              <span>
+                Drag the cyan divider or press Left/Right arrow keys to inspect fidelity.
+              </span>
               {inspectItem.outputBlob && (
                 <button
                   onClick={() =>
@@ -829,7 +865,7 @@ export function ImageConverterModule() {
                       inspectItem.outputFilename || "converted"
                     )
                   }
-                  className="px-4 py-2 rounded-lg font-medium bg-emerald-600 text-white hover:bg-emerald-500 transition-colors"
+                  className="px-4 py-2 rounded-lg font-semibold bg-cyan-400 text-black hover:bg-cyan-300 transition-colors"
                 >
                   Download {inspectItem.outputFilename}
                 </button>

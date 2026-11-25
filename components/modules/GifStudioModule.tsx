@@ -51,13 +51,13 @@ interface SequenceFrame {
 }
 
 export function GifStudioModule() {
-  const { createUrl, revokeUrl, revokeAll } = useObjectUrls();
+  const { createUrl, revokeUrl } = useObjectUrls();
 
   const [activeTab, setActiveTab] = useState<GifStudioTab>("video-to-gif");
   const [nativeAvailable, setNativeAvailable] = useState<boolean>(true);
   const [engineMode, setEngineMode] = useState<"hybrid" | "wasm">("hybrid");
 
-  // Single-source state (for Video->GIF, GIF->Video, GIF Optimize)
+  // Single-source state
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [sourceUrl, setSourceUrl] = useState<string>("");
   const [videoDuration, setVideoDuration] = useState<number>(0);
@@ -128,6 +128,27 @@ export function GifStudioModule() {
     setRealCoords({ x: 0, y: 0, w: 0, h: 0 });
   };
 
+  // Compute source pixel coordinates from either a PixelCrop or an initial Percentage Crop
+  const computeCoordsFromDefaultPercent = useCallback(
+    (pct = { x: 20, y: 20, width: 60, height: 60 }) => {
+      const el = mediaRef.current;
+      if (!el) return;
+      const sourceWidth =
+        el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
+      const sourceHeight =
+        el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
+      if (sourceWidth > 0 && sourceHeight > 0) {
+        setRealCoords({
+          x: Math.round((pct.x / 100) * sourceWidth),
+          y: Math.round((pct.y / 100) * sourceHeight),
+          w: Math.round((pct.width / 100) * sourceWidth),
+          h: Math.round((pct.height / 100) * sourceHeight),
+        });
+      }
+    },
+    []
+  );
+
   const updateRealCoords = useCallback((c?: PixelCrop) => {
     const el = mediaRef.current;
     if (!c || !el || c.width <= 0 || c.height <= 0) {
@@ -161,6 +182,7 @@ export function GifStudioModule() {
     setStartTime(0);
     setEndTime(0);
     setVideoDuration(0);
+    setEnableCrop(false);
     setCrop(undefined);
     setRealCoords({ x: 0, y: 0, w: 0, h: 0 });
   };
@@ -196,6 +218,11 @@ export function GifStudioModule() {
       if (f) revokeUrl(f.previewUrl);
       return prev.filter((x) => x.id !== id);
     });
+  };
+
+  const clearAllFrames = () => {
+    frames.forEach((f) => revokeUrl(f.previewUrl));
+    setFrames([]);
   };
 
   const resolvedLoopCount =
@@ -261,7 +288,6 @@ export function GifStudioModule() {
         return;
       }
 
-      // Single-file modes: video-to-gif, gif-optimize, gif-to-video
       if (!sourceFile) return;
 
       const mode =
@@ -365,7 +391,7 @@ export function GifStudioModule() {
   return (
     <div className="space-y-6">
       {/* Mode Navigation Tabs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-1.5">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 bg-[#060606] border border-white/10 rounded-2xl p-1.5">
         {(
           [
             {
@@ -402,15 +428,15 @@ export function GifStudioModule() {
               onClick={() => switchTab(tab.id)}
               className={`rounded-xl p-3 text-left transition-all flex items-center gap-3 border ${
                 active
-                  ? "bg-neutral-800 border-violet-500/50 text-white shadow-md"
-                  : "border-transparent text-neutral-400 hover:bg-neutral-800/50 hover:text-neutral-200"
+                  ? "bg-[#080d0f] border-cyan-400/60 text-white shadow-[0_0_20px_rgba(34,211,238,0.08)]"
+                  : "border-transparent text-white/60 hover:bg-white/[0.04] hover:text-white"
               }`}
             >
               <div
                 className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                   active
-                    ? "bg-violet-500/20 text-violet-300 border border-violet-500/40"
-                    : "bg-neutral-950 border border-neutral-800 text-neutral-400"
+                    ? "bg-cyan-400 text-black"
+                    : "bg-black border border-white/15 text-white/65"
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -419,7 +445,7 @@ export function GifStudioModule() {
                 <p className="text-xs sm:text-sm font-semibold truncate">
                   {tab.label}
                 </p>
-                <p className="text-[11px] text-neutral-500 truncate">{tab.sub}</p>
+                <p className="text-[11px] text-white/45 truncate">{tab.sub}</p>
               </div>
             </button>
           );
@@ -428,18 +454,18 @@ export function GifStudioModule() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Studio Controls */}
-        <div className="lg:col-span-4 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-5">
+        <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-300">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-white">
               GIF Synthesis Controls
             </h2>
-            <div className="flex rounded-lg bg-neutral-950 border border-neutral-800 p-0.5 text-[10px] font-mono">
+            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[10px] font-mono">
               <button
                 onClick={() => setEngineMode("hybrid")}
                 className={`px-2 py-0.5 rounded ${
                   engineMode === "hybrid"
-                    ? "bg-violet-500/20 text-violet-300"
-                    : "text-neutral-500"
+                    ? "bg-amber-400/15 text-amber-300 border border-amber-400/35"
+                    : "text-white/50 hover:text-white"
                 }`}
               >
                 {nativeAvailable ? "Turbo" : "Auto"}
@@ -448,8 +474,8 @@ export function GifStudioModule() {
                 onClick={() => setEngineMode("wasm")}
                 className={`px-2 py-0.5 rounded ${
                   engineMode === "wasm"
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : "text-neutral-500"
+                    ? "bg-cyan-400/20 text-cyan-300"
+                    : "text-white/50 hover:text-white"
                 }`}
               >
                 WASM
@@ -459,7 +485,7 @@ export function GifStudioModule() {
 
           {activeTab === "gif-to-video" && (
             <div className="space-y-2">
-              <label className="text-xs font-medium text-neutral-400">
+              <label className="text-xs font-medium text-white/65">
                 Target Video Container
               </label>
               <div className="grid grid-cols-2 gap-2">
@@ -469,8 +495,8 @@ export function GifStudioModule() {
                     onClick={() => setVideoTargetFmt(fmt)}
                     className={`py-2 rounded-lg text-xs font-mono uppercase font-semibold border ${
                       videoTargetFmt === fmt
-                        ? "bg-violet-500/20 border-violet-500 text-violet-300"
-                        : "bg-neutral-950 border-neutral-800 text-neutral-400"
+                        ? "bg-cyan-400 text-black border-cyan-400"
+                        : "bg-black border-white/15 text-white/70 hover:text-white"
                     }`}
                   >
                     {fmt === "mp4" ? "MP4 (H.264)" : "WEBM (VP8)"}
@@ -480,12 +506,12 @@ export function GifStudioModule() {
             </div>
           )}
 
-          {/* FPS Selector (for Video->GIF, GIF->Video, GIF Optimize) */}
+          {/* FPS Selector */}
           {activeTab !== "images-to-gif" && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-neutral-400 font-medium">Frame Rate</span>
-                <span className="font-mono text-violet-300 font-semibold">
+                <span className="text-white/65 font-medium">Frame Rate</span>
+                <span className="font-mono text-cyan-300 font-semibold">
                   {fps} FPS
                 </span>
               </div>
@@ -495,7 +521,7 @@ export function GifStudioModule() {
                 max={30}
                 value={fps}
                 onChange={(e) => setFps(Number(e.target.value))}
-                className="w-full accent-violet-500 cursor-pointer"
+                className="w-full accent-cyan-400 cursor-pointer"
               />
               <div className="flex gap-1">
                 {[8, 12, 15, 20, 24, 30].map((v) => (
@@ -504,8 +530,8 @@ export function GifStudioModule() {
                     onClick={() => setFps(v)}
                     className={`flex-1 py-1 rounded text-[10px] font-mono border ${
                       fps === v
-                        ? "bg-violet-500/20 border-violet-500/40 text-violet-300"
-                        : "bg-neutral-950 border-neutral-800 text-neutral-500"
+                        ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                        : "bg-black border-white/10 text-white/50 hover:text-white"
                     }`}
                   >
                     {v}
@@ -518,10 +544,10 @@ export function GifStudioModule() {
           {/* Width / Scale */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-neutral-400 font-medium">
+              <span className="text-white/65 font-medium">
                 Output Width (Scale)
               </span>
-              <span className="font-mono text-emerald-400 font-semibold">
+              <span className="font-mono text-cyan-300 font-semibold">
                 {widthPx === 0 ? "Original Width" : `${widthPx}px`}
               </span>
             </div>
@@ -539,8 +565,8 @@ export function GifStudioModule() {
                   onClick={() => setWidthPx(opt.val)}
                   className={`py-1.5 rounded-lg text-xs font-mono border ${
                     widthPx === opt.val
-                      ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-300"
-                      : "bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-neutral-200"
+                      ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                      : "bg-black border-white/10 text-white/65 hover:text-white"
                   }`}
                 >
                   {opt.label}
@@ -552,8 +578,8 @@ export function GifStudioModule() {
           {/* GIF-Specific Controls (Loop + 2-Pass Palette) */}
           {activeTab !== "gif-to-video" && (
             <>
-              <div className="space-y-2 pt-2 border-t border-neutral-800/80">
-                <label className="text-xs font-medium text-neutral-400 block">
+              <div className="space-y-2 pt-2 border-t border-white/10">
+                <label className="text-xs font-medium text-white/65 block">
                   Loop Behavior
                 </label>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -569,8 +595,8 @@ export function GifStudioModule() {
                       onClick={() => setLoopMode(m.id)}
                       className={`py-1.5 rounded-lg text-xs font-mono border ${
                         loopMode === m.id
-                          ? "bg-neutral-800 border-neutral-600 text-white"
-                          : "bg-neutral-950 border-neutral-800 text-neutral-500"
+                          ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                          : "bg-black border-white/10 text-white/50 hover:text-white"
                       }`}
                     >
                       {m.label}
@@ -579,7 +605,7 @@ export function GifStudioModule() {
                 </div>
                 {loopMode === "custom" && (
                   <div className="flex items-center justify-between pt-1">
-                    <span className="text-xs text-neutral-400">Repeat Count</span>
+                    <span className="text-xs text-white/65">Repeat Count</span>
                     <input
                       type="number"
                       min={1}
@@ -588,20 +614,21 @@ export function GifStudioModule() {
                       onChange={(e) =>
                         setCustomLoops(Math.max(1, Number(e.target.value)))
                       }
-                      className="w-20 bg-neutral-950 border border-neutral-800 rounded px-2 py-1 text-xs font-mono text-right"
+                      className="w-20 bg-black border border-white/15 rounded px-2 py-1 text-xs font-mono text-right text-white focus:border-cyan-400 focus:outline-none"
                     />
                   </div>
                 )}
               </div>
 
-              {/* 2-Pass Palette Generation */}
-              <div className="space-y-3 pt-2 border-t border-neutral-800/80">
+              {/* Special Gold Highlight Area: 2-Pass HD Palette Generation */}
+              <div className="space-y-3 pt-2 border-t border-white/10">
                 <label className="flex items-center justify-between cursor-pointer">
                   <div>
-                    <span className="text-xs font-semibold text-violet-300 block">
+                    <span className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                       2-Pass HD Palette (palettegen)
                     </span>
-                    <span className="text-[11px] text-neutral-500">
+                    <span className="text-[11px] text-white/45">
                       Eliminates color banding & preserves crisp gradients
                     </span>
                   </div>
@@ -609,20 +636,20 @@ export function GifStudioModule() {
                     type="checkbox"
                     checked={useTwoPassPalette}
                     onChange={(e) => setUseTwoPassPalette(e.target.checked)}
-                    className="w-4 h-4 accent-violet-500 rounded"
+                    className="w-4 h-4 accent-cyan-400 rounded"
                   />
                 </label>
 
                 {useTwoPassPalette && (
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <span className="text-[10px] font-mono text-neutral-500 block mb-1">
+                      <span className="text-[10px] font-mono text-white/50 block mb-1">
                         MAX COLORS
                       </span>
                       <select
                         value={maxColors}
                         onChange={(e) => setMaxColors(Number(e.target.value))}
-                        className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs font-mono text-neutral-200"
+                        className="w-full bg-black border border-white/15 rounded-lg px-2 py-1.5 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
                       >
                         <option value={256}>256 Colors (HD)</option>
                         <option value={128}>128 Colors</option>
@@ -631,7 +658,7 @@ export function GifStudioModule() {
                       </select>
                     </div>
                     <div>
-                      <span className="text-[10px] font-mono text-neutral-500 block mb-1">
+                      <span className="text-[10px] font-mono text-white/50 block mb-1">
                         DITHERING
                       </span>
                       <select
@@ -639,7 +666,7 @@ export function GifStudioModule() {
                         onChange={(e) =>
                           setDither(e.target.value as GifDitherMode)
                         }
-                        className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs font-mono text-neutral-200"
+                        className="w-full bg-black border border-white/15 rounded-lg px-2 py-1.5 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
                       >
                         <option value="bayer">Bayer (Crisp)</option>
                         <option value="floyd_steinberg">Floyd-Steinberg</option>
@@ -656,15 +683,15 @@ export function GifStudioModule() {
           {/* Action CTA */}
           {isProcessing ? (
             <div className="space-y-2">
-              <div className="h-2 w-full bg-neutral-950 rounded-full overflow-hidden">
+              <div className="h-2 w-full bg-black border border-white/10 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-violet-500 to-emerald-400 transition-all duration-200"
+                  className="h-full bg-gradient-to-r from-cyan-500 to-cyan-300 transition-all duration-200"
                   style={{ width: `${progress}%` }}
                 />
               </div>
               <button
                 onClick={() => abortRef.current?.abort()}
-                className="w-full py-2.5 rounded-xl text-xs font-semibold bg-red-500/15 border border-red-500/40 text-red-300 hover:bg-red-500/25 flex items-center justify-center gap-2"
+                className="w-full py-2.5 rounded-xl text-xs font-semibold bg-white/5 border border-white/20 text-white hover:border-cyan-400 hover:text-cyan-300 flex items-center justify-center gap-2"
               >
                 <XCircle className="w-4 h-4" />
                 Cancel Synthesis ({progress}%)
@@ -676,7 +703,7 @@ export function GifStudioModule() {
               disabled={
                 activeTab === "images-to-gif" ? frames.length === 0 : !sourceFile
               }
-              className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white hover:from-violet-400 hover:to-fuchsia-400 transition-all shadow-lg shadow-violet-500/20 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+              className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-cyan-400 text-black hover:bg-cyan-300 transition-all shadow-[0_0_24px_rgba(34,211,238,0.25)] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center gap-2"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>
@@ -690,7 +717,7 @@ export function GifStudioModule() {
           )}
 
           {errorMsg && (
-            <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg p-2.5">
+            <p className="text-xs text-amber-300 bg-black border border-amber-400/50 rounded-lg p-2.5">
               {errorMsg}
             </p>
           )}
@@ -700,19 +727,20 @@ export function GifStudioModule() {
         <div className="lg:col-span-8 space-y-4">
           {/* Output Preview Card when completed */}
           {outputUrl && outputBlob && (
-            <div className="bg-neutral-900 border border-emerald-500/40 rounded-2xl p-5 space-y-4 shadow-xl">
+            <div className="bg-[#060606] border border-cyan-400/45 rounded-2xl p-5 space-y-4 shadow-[0_0_30px_rgba(34,211,238,0.08)]">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <span className="text-xs font-mono uppercase text-emerald-400">
+                  <span className="text-xs font-mono uppercase text-amber-300 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                     Synthesis Complete
                   </span>
                   <div className="flex items-center gap-2.5 mt-0.5 text-sm font-mono">
                     {sourceFile && (
                       <>
-                        <span className="text-neutral-400">
+                        <span className="text-white/55">
                           {formatBytes(sourceFile.size)}
                         </span>
-                        <span className="text-neutral-600">→</span>
+                        <span className="text-white/30">→</span>
                       </>
                     )}
                     <span className="text-white font-bold">
@@ -720,10 +748,10 @@ export function GifStudioModule() {
                     </span>
                     {sizeComparison && (
                       <span
-                        className={`text-xs px-2 py-0.5 rounded ${
+                        className={`text-xs px-2 py-0.5 rounded border ${
                           sizeComparison.tone === "positive"
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : "bg-amber-500/15 text-amber-300"
+                            ? "bg-cyan-400/15 border-cyan-400/35 text-cyan-300"
+                            : "bg-amber-400/15 border-amber-400/35 text-amber-300"
                         }`}
                       >
                         {sizeComparison.label}
@@ -735,7 +763,7 @@ export function GifStudioModule() {
                 <div className="flex items-center gap-2">
                   <button
                     onClick={clearOutput}
-                    className="px-3.5 py-2 rounded-lg text-xs font-medium bg-neutral-800 text-neutral-200 hover:bg-neutral-700 flex items-center gap-1.5"
+                    className="px-3.5 py-2 rounded-lg text-xs font-medium bg-white/5 border border-white/15 text-white hover:border-cyan-400/50 flex items-center gap-1.5"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     Adjust & Re-run
@@ -753,7 +781,7 @@ export function GifStudioModule() {
                           : `zeroframes_sequence.${outputExt}`
                       )
                     }
-                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 flex items-center gap-1.5"
+                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 flex items-center gap-1.5 shadow-[0_0_16px_rgba(34,211,238,0.25)]"
                   >
                     <Download className="w-4 h-4" />
                     Download {outputExt.toUpperCase()}
@@ -761,7 +789,7 @@ export function GifStudioModule() {
                 </div>
               </div>
 
-              <div className="bg-checkerboard rounded-xl border border-neutral-800 p-4 flex justify-center">
+              <div className="bg-checkerboard rounded-xl border border-white/10 p-4 flex justify-center">
                 {outputExt === "gif" ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
@@ -797,7 +825,7 @@ export function GifStudioModule() {
                 }}
                 multiple
                 compact={frames.length > 0}
-                accent="purple"
+                accent="cyan"
                 title={
                   frames.length > 0
                     ? "Drop more image frames to append"
@@ -808,12 +836,12 @@ export function GifStudioModule() {
               />
 
               {frames.length > 0 && (
-                <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-4 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-neutral-800">
-                    <span className="text-xs font-medium text-neutral-300">
+                <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+                    <span className="text-xs font-medium text-white">
                       {frames.length} Frame{frames.length > 1 ? "s" : ""} • Total
                       Duration:{" "}
-                      <strong className="font-mono text-violet-300">
+                      <strong className="font-mono text-cyan-300">
                         {(
                           frames.reduce((acc, f) => acc + f.delayMs, 0) / 1000
                         ).toFixed(2)}
@@ -822,7 +850,7 @@ export function GifStudioModule() {
                     </span>
 
                     <div className="flex items-center gap-2">
-                      <span className="text-xs text-neutral-400">
+                      <span className="text-xs text-white/60">
                         Global Delay:
                       </span>
                       <input
@@ -834,21 +862,18 @@ export function GifStudioModule() {
                         onChange={(e) =>
                           setGlobalDelayMs(Math.max(20, Number(e.target.value)))
                         }
-                        className="w-20 bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1 text-xs font-mono text-white"
+                        className="w-20 bg-black border border-white/15 rounded-lg px-2 py-1 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
                       />
-                      <span className="text-xs font-mono text-neutral-500">ms</span>
+                      <span className="text-xs font-mono text-white/45">ms</span>
                       <button
                         onClick={applyGlobalDelayToAll}
-                        className="px-2.5 py-1 rounded-lg text-xs bg-neutral-800 text-neutral-200 hover:bg-neutral-700"
+                        className="px-2.5 py-1 rounded-lg text-xs bg-white/10 text-white hover:bg-cyan-400 hover:text-black font-medium transition-colors"
                       >
                         Apply All
                       </button>
                       <button
-                        onClick={() => {
-                          revokeAll();
-                          setFrames([]);
-                        }}
-                        className="p-1.5 rounded-lg text-neutral-400 hover:text-red-400 hover:bg-neutral-800"
+                        onClick={clearAllFrames}
+                        className="p-1.5 rounded-lg text-white/50 hover:text-white hover:bg-white/10"
                         title="Clear all frames"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -870,31 +895,31 @@ export function GifStudioModule() {
                           }
                           setDragIndex(null);
                         }}
-                        className="bg-neutral-950 border border-neutral-800 hover:border-violet-500/50 rounded-xl p-2.5 space-y-2 transition-all cursor-grab active:cursor-grabbing"
+                        className="bg-black border border-white/15 hover:border-cyan-400/60 rounded-xl p-2.5 space-y-2 transition-all cursor-grab active:cursor-grabbing"
                       >
-                        <div className="flex items-center justify-between text-[11px] font-mono text-neutral-400">
+                        <div className="flex items-center justify-between text-[11px] font-mono text-white/65">
                           <span className="flex items-center gap-1">
-                            <GripVertical className="w-3.5 h-3.5 text-neutral-600" />
+                            <GripVertical className="w-3.5 h-3.5 text-white/35" />
                             #{idx + 1}
                           </span>
                           <div className="flex items-center gap-1">
                             <button
                               onClick={() => moveFrame(idx, idx - 1)}
                               disabled={idx === 0}
-                              className="p-0.5 hover:text-white disabled:opacity-30"
+                              className="p-0.5 hover:text-cyan-300 disabled:opacity-30"
                             >
                               <ArrowLeft className="w-3 h-3" />
                             </button>
                             <button
                               onClick={() => moveFrame(idx, idx + 1)}
                               disabled={idx === frames.length - 1}
-                              className="p-0.5 hover:text-white disabled:opacity-30"
+                              className="p-0.5 hover:text-cyan-300 disabled:opacity-30"
                             >
                               <ArrowRight className="w-3 h-3" />
                             </button>
                             <button
                               onClick={() => removeFrame(frame.id)}
-                              className="p-0.5 text-neutral-500 hover:text-red-400"
+                              className="p-0.5 text-white/45 hover:text-white"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -905,12 +930,12 @@ export function GifStudioModule() {
                         <img
                           src={frame.previewUrl}
                           alt={frame.file.name}
-                          className="w-full h-28 object-contain rounded-lg bg-checkerboard border border-neutral-900"
+                          className="w-full h-28 object-contain rounded-lg bg-checkerboard border border-white/10"
                         />
 
                         <div className="flex items-center justify-between gap-1 pt-0.5">
-                          <span className="text-[10px] text-neutral-500 flex items-center gap-1">
-                            <Clock className="w-3 h-3" /> Delay
+                          <span className="text-[10px] text-white/50 flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-cyan-400" /> Delay
                           </span>
                           <div className="flex items-center gap-1">
                             <input
@@ -927,9 +952,9 @@ export function GifStudioModule() {
                                   )
                                 );
                               }}
-                              className="w-16 bg-neutral-900 border border-neutral-800 rounded px-1.5 py-0.5 text-xs font-mono text-right text-violet-300"
+                              className="w-16 bg-[#060606] border border-white/15 rounded px-1.5 py-0.5 text-xs font-mono text-right text-cyan-300 focus:border-cyan-400 focus:outline-none"
                             />
-                            <span className="text-[10px] font-mono text-neutral-500">
+                            <span className="text-[10px] font-mono text-white/45">
                               ms
                             </span>
                           </div>
@@ -941,11 +966,10 @@ export function GifStudioModule() {
               )}
             </div>
           ) : !sourceFile ? (
-            /* Single-file Dropzones for Video->GIF, GIF->Video, GIF Optimize */
             <DropzoneCard
               onFilesAccepted={handleSingleSourceAccepted}
               multiple={false}
-              accent="purple"
+              accent="gold"
               accept={
                 activeTab === "video-to-gif"
                   ? {
@@ -978,31 +1002,33 @@ export function GifStudioModule() {
             />
           ) : (
             /* Loaded Video / GIF Interactive Crop & Trim Studio */
-            <div className="bg-neutral-900/90 border border-neutral-800 rounded-2xl p-5 space-y-4">
+            <div className="bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
               {/* Top Toolbar: Crop Toggle + Coordinates + Replace */}
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-neutral-950 border border-neutral-800 rounded-xl p-3 font-mono text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-black border border-white/15 rounded-xl p-3 font-mono text-xs">
                 <div className="flex items-center gap-3">
                   <button
                     onClick={() => {
                       const next = !enableCrop;
                       setEnableCrop(next);
-                      if (next && !crop) {
-                        setCrop({
-                          unit: "%",
+                      if (next) {
+                        const initialCrop = {
+                          unit: "%" as const,
                           width: 60,
                           height: 60,
                           x: 20,
                           y: 20,
-                        });
-                      } else if (!next) {
+                        };
+                        setCrop(initialCrop);
+                        computeCoordsFromDefaultPercent(initialCrop);
+                      } else {
                         setCrop(undefined);
                         setRealCoords({ x: 0, y: 0, w: 0, h: 0 });
                       }
                     }}
                     className={`px-3 py-1.5 rounded-lg font-sans font-medium flex items-center gap-1.5 border transition-colors ${
                       enableCrop
-                        ? "bg-emerald-500/20 border-emerald-500 text-emerald-300"
-                        : "bg-neutral-900 border-neutral-700 text-neutral-300 hover:text-white"
+                        ? "bg-cyan-400 text-black border-cyan-400 font-semibold"
+                        : "bg-white/5 border-white/15 text-white hover:border-cyan-400/50"
                     }`}
                   >
                     <Scissors className="w-3.5 h-3.5" />
@@ -1011,10 +1037,10 @@ export function GifStudioModule() {
 
                   {enableCrop && (
                     <div className="flex items-center gap-3">
-                      <span className="text-blue-400">
+                      <span className="text-white/75">
                         X:{realCoords.x}px Y:{realCoords.y}px
                       </span>
-                      <span className="text-emerald-400 font-bold">
+                      <span className="text-cyan-300 font-bold">
                         {realCoords.w}px × {realCoords.h}px
                       </span>
                     </div>
@@ -1028,14 +1054,14 @@ export function GifStudioModule() {
                     setSourceUrl("");
                     clearOutput();
                   }}
-                  className="text-neutral-400 hover:text-red-400 font-sans font-medium flex items-center gap-1"
+                  className="text-white/60 hover:text-white font-sans font-medium flex items-center gap-1"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Remove Source
                 </button>
               </div>
 
               {/* Media Viewport with optional ReactCrop */}
-              <div className="bg-black rounded-xl border border-neutral-800 p-3 flex justify-center items-center overflow-hidden">
+              <div className="bg-black rounded-xl border border-white/10 p-3 flex justify-center items-center overflow-hidden">
                 {enableCrop ? (
                   <ReactCrop
                     crop={crop}
@@ -1059,6 +1085,7 @@ export function GifStudioModule() {
                           const dur = e.currentTarget.duration || 0;
                           setVideoDuration(dur);
                           setEndTime(Number(dur.toFixed(1)));
+                          computeCoordsFromDefaultPercent();
                         }}
                         className="max-h-[50vh] max-w-full"
                       />
@@ -1068,6 +1095,7 @@ export function GifStudioModule() {
                         ref={mediaRef as React.RefObject<HTMLImageElement>}
                         src={sourceUrl}
                         alt="GIF source"
+                        onLoad={() => computeCoordsFromDefaultPercent()}
                         className="max-h-[50vh] max-w-full"
                       />
                     )}
@@ -1103,25 +1131,24 @@ export function GifStudioModule() {
 
               {/* Start / End Trim Timeline for Video -> GIF */}
               {activeTab === "video-to-gif" && videoDuration > 0 && (
-                <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4 space-y-3">
+                <div className="bg-black border border-white/15 rounded-xl p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-neutral-200 flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-violet-400" />
+                    <span className="font-semibold text-white flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-cyan-400" />
                       Trim Clip Timeline
                     </span>
-                    <span className="font-mono text-neutral-400">
+                    <span className="font-mono text-white/60">
                       Playhead: {formatDuration(currentTime)} • Clip:{" "}
-                      <strong className="text-violet-300">
+                      <strong className="text-cyan-300">
                         {Math.max(0, endTime - startTime).toFixed(1)}s
                       </strong>{" "}
                       / {formatDuration(videoDuration)}
                     </span>
                   </div>
 
-                  {/* Visual Trim Range Bar */}
-                  <div className="relative h-2.5 bg-neutral-900 rounded-full overflow-hidden border border-neutral-800">
+                  <div className="relative h-2.5 bg-[#0a0a0a] rounded-full overflow-hidden border border-white/10">
                     <div
-                      className="absolute inset-y-0 bg-gradient-to-r from-violet-500 to-emerald-400"
+                      className="absolute inset-y-0 bg-gradient-to-r from-cyan-500 to-cyan-300"
                       style={{
                         left: `${(startTime / videoDuration) * 100}%`,
                         width: `${Math.max(
@@ -1134,7 +1161,7 @@ export function GifStudioModule() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="flex items-center gap-2">
-                      <label className="text-xs font-mono text-neutral-400 w-16">
+                      <label className="text-xs font-mono text-white/60 w-16">
                         Start (s)
                       </label>
                       <input
@@ -1151,7 +1178,7 @@ export function GifStudioModule() {
                             )
                           )
                         }
-                        className="w-24 bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                        className="w-24 bg-[#060606] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
                       />
                       <button
                         onClick={() =>
@@ -1161,14 +1188,14 @@ export function GifStudioModule() {
                             )
                           )
                         }
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] bg-neutral-800 text-neutral-300 hover:text-white"
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
                       >
                         Use Playhead
                       </button>
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <label className="text-xs font-mono text-neutral-400 w-16">
+                      <label className="text-xs font-mono text-white/60 w-16">
                         End (s)
                       </label>
                       <input
@@ -1185,7 +1212,7 @@ export function GifStudioModule() {
                             )
                           )
                         }
-                        className="w-24 bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                        className="w-24 bg-[#060606] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
                       />
                       <button
                         onClick={() =>
@@ -1195,7 +1222,7 @@ export function GifStudioModule() {
                             )
                           )
                         }
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] bg-neutral-800 text-neutral-300 hover:text-white"
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
                       >
                         Use Playhead
                       </button>

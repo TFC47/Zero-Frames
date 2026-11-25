@@ -1,0 +1,392 @@
+export type AudioFormat = "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a";
+export type VideoFormat = "mp4" | "mpeg" | "mov" | "mkv" | "avi" | "webm";
+export type MediaFormat = AudioFormat | VideoFormat;
+
+export type CodecPreset = "ultrafast" | "veryfast" | "medium" | "slow";
+export type GifDitherMode = "bayer" | "floyd_steinberg" | "sierra2_4a" | "none";
+
+export const AUDIO_FORMATS: AudioFormat[] = [
+  "mp3",
+  "wav",
+  "flac",
+  "aac",
+  "ogg",
+  "m4a",
+];
+
+export const VIDEO_FORMATS: VideoFormat[] = [
+  "mp4",
+  "mpeg",
+  "mov",
+  "mkv",
+  "avi",
+  "webm",
+];
+
+export const MEDIA_MIME_MAP: Record<MediaFormat | "gif", string> = {
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  flac: "audio/flac",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  m4a: "audio/mp4",
+  mp4: "video/mp4",
+  mpeg: "video/mpeg",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  webm: "video/webm",
+  gif: "image/gif",
+};
+
+export function isAudioFormat(fmt: string): fmt is AudioFormat {
+  return AUDIO_FORMATS.includes(fmt.toLowerCase() as AudioFormat);
+}
+
+export function isVideoFormat(fmt: string): fmt is VideoFormat {
+  return VIDEO_FORMATS.includes(fmt.toLowerCase() as VideoFormat);
+}
+
+/**
+ * Maps target audio bitrate strings (e.g. "128k") to libvorbis VBR quality (-q:a 1..9)
+ * so libvorbis never rejects low sample-rate / mono combinations.
+ */
+function vorbisQualityFromBitrate(bitrate: string): string {
+  const num = parseInt(bitrate, 10) || 192;
+  if (num <= 96) return "2";
+  if (num <= 128) return "4";
+  if (num <= 192) return "6";
+  if (num <= 256) return "8";
+  return "9";
+}
+
+export interface MediaConvertConfig {
+  targetFormat: MediaFormat;
+  audioBitrate?: string; // e.g. "192k"
+  sampleRate?: number; // e.g. 44100, 48000, 0 = original
+  audioChannels?: 0 | 1 | 2; // 0 = original
+  videoBitrate?: string; // e.g. "auto", "2500k", "5000k"
+  resolutionHeight?: number; // e.g. 1080, 720, 480, 0 = original
+  fps?: number; // e.g. 30, 60, 0 = original
+  preset?: CodecPreset;
+  stripAudio?: boolean;
+  inputIsAudioOnly?: boolean;
+}
+
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface GifConvertConfig {
+  mode: "video-to-gif" | "gif-optimize" | "gif-to-mp4" | "gif-to-webm";
+  startTime?: number;
+  endTime?: number;
+  fps?: number;
+  width?: number; // 0 = keep original width
+  loopCount?: number; // 0 = infinite, -1 = no loop, N = repeat N
+  useTwoPassPalette?: boolean;
+  maxColors?: number; // 32 - 256
+  dither?: GifDitherMode;
+  crop?: CropRect;
+}
+
+/**
+ * Builds deterministic, tested FFmpeg CLI arguments for any Audio/Video conversion.
+ */
+export function buildMediaFfmpegArgs(
+  inputPath: string,
+  outputPath: string,
+  cfg: MediaConvertConfig
+): string[] {
+  const fmt = cfg.targetFormat.toLowerCase() as MediaFormat;
+  const audioBitrate = cfg.audioBitrate || "192k";
+  const preset = cfg.preset || "veryfast";
+
+  // Case 1: Target is an Audio Format (including video -> audio extraction)
+  if (isAudioFormat(fmt)) {
+    const args: string[] = ["-y", "-i", inputPath, "-vn"];
+
+    if (cfg.sampleRate && cfg.sampleRate > 0) {
+      args.push("-ar", String(cfg.sampleRate));
+    }
+    if (cfg.audioChannels === 1 || cfg.audioChannels === 2) {
+      args.push("-ac", String(cfg.audioChannels));
+    }
+
+    switch (fmt) {
+      case "mp3":
+        args.push("-c:a", "libmp3lame", "-b:a", audioBitrate);
+        break;
+      case "wav":
+        args.push("-c:a", "pcm_s16le");
+        break;
+      case "flac":
+        args.push("-c:a", "flac");
+        break;
+      case "aac":
+        args.push("-c:a", "aac", "-b:a", audioBitrate, "-f", "adts");
+        break;
+      case "ogg":
+        args.push("-c:a", "libvorbis", "-q:a", vorbisQualityFromBitrate(audioBitrate));
+        break;
+      case "m4a":
+        args.push(
+          "-c:a",
+          "aac",
+          "-b:a",
+          audioBitrate,
+          "-movflags",
+          "+faststart",
+          "-f",
+          "ipod"
+        );
+        break;
+    }
+
+    args.push(outputPath);
+    return args;
+  }
+
+  // Case 2: Target is a Video Format
+  const args: string[] = ["-y"];
+
+  // If source has no video stream (e.g. MP3 -> MP4), synthesize a sleek dark studio canvas stream
+  if (cfg.inputIsAudioOnly) {
+    const h = cfg.resolutionHeight && cfg.resolutionHeight > 0 ? cfg.resolutionHeight : 360;
+    const w = Math.round(((h * 16) / 9) / 2) * 2;
+    const synthFps = cfg.fps && cfg.fps > 0 ? cfg.fps : 30;
+    args.push(
+      "-f",
+      "lavfi",
+      "-i",
+      `color=c=0x0a0a0a:s=${w}x${h}:r=${synthFps}`,
+      "-i",
+      inputPath,
+      "-shortest"
+    );
+  } else {
+    args.push("-i", inputPath);
+  }
+
+  // Build Video Filter chain (-vf)
+  const vfParts: string[] = [];
+  if (!cfg.inputIsAudioOnly) {
+    if (cfg.fps && cfg.fps > 0) {
+      vfParts.push(`fps=${cfg.fps}`);
+    }
+    if (cfg.resolutionHeight && cfg.resolutionHeight > 0) {
+      const evenH = Math.max(2, Math.round(cfg.resolutionHeight / 2) * 2);
+      vfParts.push(`scale=-2:${evenH}:flags=lanczos`);
+    } else {
+      // Ensure even width & height for yuv420p compatibility
+      vfParts.push("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+    }
+  }
+
+  if (vfParts.length > 0) {
+    args.push("-vf", vfParts.join(","));
+  }
+
+  const customVBitrate =
+    cfg.videoBitrate && cfg.videoBitrate !== "auto" ? cfg.videoBitrate : null;
+
+  switch (fmt) {
+    case "mp4":
+    case "mov":
+    case "mkv": {
+      args.push("-c:v", "libx264", "-preset", preset, "-pix_fmt", "yuv420p");
+      if (customVBitrate) {
+        args.push("-b:v", customVBitrate);
+      } else {
+        args.push("-crf", "23");
+      }
+      if (fmt === "mp4" || fmt === "mov") {
+        args.push("-movflags", "+faststart");
+      }
+      if (cfg.stripAudio) {
+        args.push("-an");
+      } else {
+        args.push("-c:a", "aac", "-b:a", audioBitrate);
+      }
+      break;
+    }
+    case "webm": {
+      args.push(
+        "-c:v",
+        "libvpx",
+        "-b:v",
+        customVBitrate || "2M",
+        "-crf",
+        "28",
+        "-auto-alt-ref",
+        "0"
+      );
+      if (cfg.stripAudio) {
+        args.push("-an");
+      } else {
+        args.push("-c:a", "libvorbis", "-q:a", vorbisQualityFromBitrate(audioBitrate));
+      }
+      break;
+    }
+    case "avi": {
+      args.push("-c:v", "mpeg4");
+      if (customVBitrate) {
+        args.push("-b:v", customVBitrate);
+      } else {
+        args.push("-q:v", "4");
+      }
+      if (cfg.stripAudio) {
+        args.push("-an");
+      } else {
+        args.push("-c:a", "libmp3lame", "-b:a", audioBitrate);
+      }
+      break;
+    }
+    case "mpeg": {
+      // MPEG-2 Program Stream requires standard MPEG frame rates (24, 25, 30, 50, 60)
+      const validMpegRates = [24, 25, 30, 50, 60];
+      const mpegFps =
+        cfg.fps && validMpegRates.includes(cfg.fps) ? cfg.fps : 30;
+      args.push("-r", String(mpegFps), "-c:v", "mpeg2video", "-pix_fmt", "yuv420p");
+      if (customVBitrate) {
+        args.push("-b:v", customVBitrate);
+      } else {
+        args.push("-q:v", "4");
+      }
+      if (cfg.stripAudio) {
+        args.push("-an");
+      } else {
+        args.push("-c:a", "mp2", "-b:a", "192k", "-ar", "48000", "-ac", "2");
+      }
+      args.push("-f", "mpeg");
+      break;
+    }
+  }
+
+  if (!cfg.stripAudio && fmt !== "mpeg") {
+    if (cfg.sampleRate && cfg.sampleRate > 0) {
+      args.push("-ar", String(cfg.sampleRate));
+    }
+    if (cfg.audioChannels === 1 || cfg.audioChannels === 2) {
+      args.push("-ac", String(cfg.audioChannels));
+    }
+  }
+
+  args.push(outputPath);
+  return args;
+}
+
+/**
+ * Builds FFmpeg CLI arguments for GIF Studio modes:
+ * - Video -> GIF (trim + crop + 2-pass palettegen/paletteuse)
+ * - GIF Optimizer / Resizer
+ * - GIF -> MP4 / WEBM
+ */
+export function buildGifFfmpegArgs(
+  inputPath: string,
+  outputPath: string,
+  cfg: GifConvertConfig
+): string[] {
+  const args: string[] = ["-y"];
+
+  const start = cfg.startTime && cfg.startTime > 0 ? cfg.startTime : 0;
+  const end = cfg.endTime && cfg.endTime > start ? cfg.endTime : 0;
+
+  if (start > 0) {
+    args.push("-ss", start.toFixed(2));
+  }
+  if (end > start) {
+    args.push("-to", end.toFixed(2));
+  }
+
+  args.push("-i", inputPath);
+
+  const transformParts: string[] = [];
+
+  if (
+    cfg.crop &&
+    cfg.crop.width > 2 &&
+    cfg.crop.height > 2 &&
+    cfg.crop.x >= 0 &&
+    cfg.crop.y >= 0
+  ) {
+    const cw = Math.round(cfg.crop.width);
+    const ch = Math.round(cfg.crop.height);
+    const cx = Math.round(cfg.crop.x);
+    const cy = Math.round(cfg.crop.y);
+    transformParts.push(`crop=${cw}:${ch}:${cx}:${cy}`);
+  }
+
+  const fps = Math.max(1, Math.min(50, Math.round(cfg.fps ?? 15)));
+  transformParts.push(`fps=${fps}`);
+
+  if (cfg.width && cfg.width > 0) {
+    const targetW = Math.max(16, Math.round(cfg.width));
+    transformParts.push(`scale=${targetW}:-1:flags=lanczos`);
+  }
+
+  // GIF -> Video modes
+  if (cfg.mode === "gif-to-mp4") {
+    transformParts.push("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+    args.push(
+      "-vf",
+      transformParts.join(","),
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      "-crf",
+      "20",
+      "-movflags",
+      "+faststart",
+      "-an",
+      outputPath
+    );
+    return args;
+  }
+
+  if (cfg.mode === "gif-to-webm") {
+    transformParts.push("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+    args.push(
+      "-vf",
+      transformParts.join(","),
+      "-c:v",
+      "libvpx",
+      "-crf",
+      "24",
+      "-b:v",
+      "1.5M",
+      "-auto-alt-ref",
+      "0",
+      "-an",
+      outputPath
+    );
+    return args;
+  }
+
+  // GIF output modes (video-to-gif & gif-optimize)
+  const useTwoPass = cfg.useTwoPassPalette !== false;
+  const maxColors = Math.max(8, Math.min(256, Math.round(cfg.maxColors ?? 256)));
+  const dither = cfg.dither ?? "bayer";
+  const loopCount = cfg.loopCount ?? 0;
+  const baseChain = transformParts.join(",");
+
+  if (useTwoPass) {
+    const ditherOpt =
+      dither === "bayer"
+        ? "dither=bayer:bayer_scale=5:diff_mode=rectangle"
+        : dither === "none"
+          ? "dither=none"
+          : `dither=${dither}:diff_mode=rectangle`;
+    const filterComplex = `[0:v]${baseChain},split[s0][s1];[s0]palettegen=max_colors=${maxColors}:stats_mode=diff[p];[s1][p]paletteuse=${ditherOpt}`;
+    args.push("-lavfi", filterComplex);
+  } else {
+    args.push("-vf", baseChain);
+  }
+
+  args.push("-loop", String(loopCount), "-f", "gif", outputPath);
+  return args;
+}

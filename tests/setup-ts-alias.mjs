@@ -26,6 +26,9 @@ function tryResolveFile(candidateBase) {
 if (typeof Module.registerHooks === "function") {
   Module.registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (specifier === "next/server") {
+        return nextResolve("next/server.js", context);
+      }
       if (specifier.startsWith("@/")) {
         const mapped = path.join(rootDir, specifier.slice(2));
         const hit = tryResolveFile(mapped);

@@ -1,54 +1,101 @@
 # Zero-Frames — All-in-One Media & Document Studio
 
-**Zero-Frames** is a high-performance, privacy-first media and document studio built with **Next.js 16**, **React 19**, **TypeScript**, and **Tailwind CSS v4**. It unifies five flagship creative & productivity pipelines inside one sleek dark-mode interface with batch processing, live progress telemetry, cancellation support, and automatic `ObjectURL` memory cleanup.
+**Zero-Frames** is an all-in-one, high-performance media and document studio built with **Next.js 16**, **React 19**, **TypeScript**, and **Tailwind CSS v4**. Designed around a crisp **Black, Cyan, and White** studio interface (with **Gold** reserved exclusively for pro/precision indicators), it unifies five creative and document workflows in one workspace with batch queues, live progress, instant cancellation, and automatic `ObjectURL` memory cleanup.
+
+---
+
+## Architecture: Do We Have a Backend?
+
+**Yes — Zero-Frames uses a unified Hybrid Full-Stack Next.js Architecture** (Node.js API Route Handlers + Client-Side WASM/WebGPU). There is **no separate Python or Express server** to run; everything runs from one Next.js process (`npm run dev` / `npm start`):
+
+| Module | Processing Engine | Where It Runs | Fallback / Notes |
+| :--- | :--- | :--- | :--- |
+| **Image Converter** | `sharp` + `heic-convert` + custom BMP/ICO codec | **Node.js Backend** (`POST /api/image/convert`) | Handles `TIFF`, `BMP`, `ICO`, and `HEIC/HEIF` formats unsupported by browser `<canvas>`. |
+| **Audio & Video Converter** | Native `ffmpeg` / `@ffmpeg/ffmpeg` WASM | **Hybrid** (`GET/POST /api/media/convert` + Browser Worker) | Probes host for native `ffmpeg` (`Turbo Native`). Automatically falls back to browser WASM if unavailable. |
+| **GIF Studio & Cropper** | Native `ffmpeg` / `@ffmpeg/ffmpeg` WASM + `sharp` | **Hybrid** (`POST /api/media/convert`, `POST /api/gif/frames` + Browser Worker) | Uses 2-pass `palettegen`/`paletteuse` quantization in both Turbo Native and WASM modes. |
+| **Complete PDF Editor** | `pdfjs-dist` (`pdf.js`) + `pdf-lib` | **100% Client-Side Browser** | Zero PDF files leave the browser; worker assets served locally from `/public/vendor/`. |
+| **AI Background Remover** | `@imgly/background-removal` (`ISNet`) + Guided Alpha Matting | **100% Client-Side WebGPU / WASM** | Neural segmentation + `O(N)` Guided Filter & touch-up brush run directly in-browser. |
+
+> **Deployment Note:** Because `/api/image/convert` uses `sharp` and `heic-convert` (`runtime = "nodejs"`), deploy to a Node.js-capable host (Vercel, Railway, Render, Fly.io, Docker, or a VPS) rather than static-only hosting (`output: "export"`). On platforms without a system `ffmpeg` binary, Audio/Video and GIF tools remain fully functional via the built-in browser WASM worker.
 
 ---
 
 ## Core Studio Modules
 
 ### 1. Universal Image Converter & Optimizer (`Alt+1`)
-- **Formats:** Full cross-conversion across `JPEG/JPG`, `PNG`, `WEBP`, `AVIF`, `BMP` (24/32-bit), `TIFF`, `ICO` (multi-resolution), and `HEIC/HEIF` (input).
-- **Capabilities:** Quality/compression slider, resize by pixels (`W × H`) or percentage (`%`) with aspect-ratio lock, EXIF/GPS metadata stripping with automatic orientation normalization, interactive **Before/After split slider**, and single-click `.zip` batch export.
+- **Formats:** Cross-convert across `JPEG/JPG`, `PNG`, `WEBP`, `AVIF`, `BMP` (24/32-bit), `TIFF`, `ICO` (multi-resolution PNG/DIB), and `HEIC/HEIF` (input).
+- **Capabilities:** Quality/compression slider (`5%–100%`), resize by pixels (`W × H`) or percentage (`%`) with aspect-ratio lock, EXIF/GPS metadata stripping with auto-orientation, interactive **Before/After split slider**, size-delta badges, and one-click `.zip` batch export.
 
 ### 2. Universal Audio & Video Converter (`Alt+2`)
-- **Formats:** Full transcoding & audio extraction across `MP3`, `WAV`, `FLAC`, `AAC`, `OGG`, `M4A`, `MP4`, `MPEG`, `MOV`, `MKV`, `AVI`, and `WEBM`.
-- **Capabilities:** Extract audio from video, customize audio/video bitrate, sample rate (`16 kHz`–`48 kHz`), mono/stereo channels, resolution (`360p`–`4K`), FPS, codec speed presets, real-time progress, and instant job cancellation.
-- **Hybrid Engine:** Automatically uses local native `FFmpeg` when available for hardware speed, with seamless fallback to client-side `@ffmpeg/ffmpeg` WASM workers.
+- **Formats:** Full cross-conversion and audio extraction across `MP3`, `WAV`, `FLAC`, `AAC`, `OGG`, `M4A`, `MP4`, `MPEG`, `MOV`, `MKV`, `AVI`, and `WEBM`.
+- **Capabilities:** Extract audio from video, synthesize canvas streams when converting audio → video, tune audio/video bitrate, sample rate (`16 kHz`–`48 kHz`), mono/stereo channels, resolution (`360p`–`2160p`), FPS, codec speed presets (`ultrafast`–`slow`), live progress tracking, and instant cancellation (`AbortSignal` / worker termination).
 
 ### 3. GIF Studio & Visual Cropper (`Alt+3`)
-- **4 Dedicated Workflows:**
-  1. **Video → GIF** (`MP4`/`MOV`/`WEBM`/`MPEG`/`MKV`/`AVI` → `GIF`) with start/end trim timeline & interactive `ReactCrop` handles with live pixel coordinates (`X`, `Y`, `W × H`).
-  2. **Images → GIF Frame Sequencer** with drag-and-drop frame reordering and per-frame delay (`ms`).
-  3. **GIF → Video** (`MP4` H.264 / `WEBM` VP8) for up to 85%+ file size reduction.
-  4. **GIF Optimizer & Resizer** with FPS control, width scaling, loop count, and **2-pass `palettegen` / `paletteuse`** quantization (`Bayer`, `Floyd-Steinberg`, `Sierra2`).
+- **Video → GIF:** Start/end trim timeline, interactive `ReactCrop` handles with live pixel coordinates (`X`, `Y`, `W × H`), FPS selector, width scaling, and loop controls.
+- **Images → GIF Frame Sequencer:** Multi-image upload with drag-and-drop reordering and per-frame delay (`ms`).
+- **GIF → Video:** Convert bloated GIFs into compact `MP4` (H.264) or `WEBM` (VP8).
+- **GIF Optimizer:** Re-quantize with **2-pass `palettegen` / `paletteuse`** (`32–256` colors, `Bayer`, `Floyd-Steinberg`, or `Sierra2` dithering).
 
 ### 4. Complete PDF Editor (`Alt+4`)
-- **Viewer & Page Management:** Crisp `pdf.js` HiDPI multi-page viewer with draggable thumbnail sidebar to **Merge** multiple PDFs, **Split/Extract** page ranges (e.g. `1-3, 5` or individual PDFs in `.zip`), **Reorder**, **Rotate (`90°`)**, and **Delete** pages.
-- **Annotations & Security:** Add/edit styled text overlays, freehand ink drawings, translucent highlights, image stamps, **Digital Signatures** (Draw ink, Type script, or Upload), and **Redactions** (including optional irreversible page flattening/burn-in).
-- **Conversion & Compression:** Lossless or DPI-targeted PDF compression, **PDF → Images (`PNG`/`JPG`)**, and **Images → PDF** (`A4`, `US Letter`, or `Fit to Image`).
+- **Viewer & Page Management:** HiDPI `pdf.js` renderer with draggable thumbnail sidebar to **Merge** multiple PDFs, **Split/Extract** page ranges (e.g., `1-3, 5` or individual PDFs in `.zip`), **Reorder**, **Rotate (`90°`)**, and **Delete** pages.
+- **Annotations & Redaction:** Add/edit styled text overlays (with WinAnsi Unicode sanitization), freehand ink drawings, highlights, image stamps, **Digital Signatures** (Draw ink, Type script, or Upload), and **Redactions** (with optional selective page flattening/burn-in).
+- **Convert & Compress:** Lossless or DPI-targeted PDF compression, **PDF → Images (`PNG`/`JPG`)**, and **Images → PDF** (`A4`, `US Letter`, or `Fit to Image`).
 
 ### 5. AI Background Remover & Refine Studio (`Alt+5`)
-- **AI + Guided Alpha Matting:** Runs `ISNet` (`FP32` / `FP16` / `INT8`) neural segmentation in-browser via `@imgly/background-removal` (WebGPU/WASM), enhanced with an `O(N)` **Guided Image Filter** and foreground color decontamination for fine hair, fur, and complex silhouettes.
-- **100% Perfection Touch-Up Canvas:** Interactive **Restore / Erase soft brush** (adjustable size & feather softness with `Ctrl+Z` / `Ctrl+Y` Undo/Redo), **Before/After split slider**, **Alpha Matte X-Ray view**, and **Transparent / Solid Color / Portrait Bokeh Blur / Custom Backdrop** compositing.
+- **ISNet + Guided Alpha Matting:** Client-side `ISNet` (`FP32` Ultra / `FP16` Default / `INT8` Fast) segmentation paired with an `O(N)` **Guided Image Filter**, edge choke/expand, feathering, and foreground color decontamination for hair, fur, and complex edges.
+- **Interactive Refine Canvas:** **Restore / Erase soft brush** (adjustable size & softness, `Ctrl+Z` / `Ctrl+Y` Undo/Redo), **Before/After split slider**, **Alpha Matte X-Ray view**, and **Transparent / Solid Color / Bokeh Blur / Custom Photo** backdrop compositing.
+
+---
+
+## Project Structure
+
+```text
+zero-frames/
+├── app/
+│   ├── api/
+│   │   ├── gif/frames/route.ts         # Native FFmpeg image-sequence -> GIF endpoint
+│   │   ├── image/convert/route.ts      # Sharp + HEIC + BMP/ICO conversion endpoint
+│   │   └── media/convert/route.ts      # Native FFmpeg probe & A/V/GIF conversion endpoint
+│   ├── globals.css                     # Black/Cyan/White/Gold theme & ReactCrop overrides
+│   ├── layout.tsx                      # Root layout & metadata
+│   └── page.tsx                        # Unified Studio Shell hosting all 5 modules
+├── components/
+│   ├── layout/StudioShell.tsx          # Sidebar navigation, header, Alt+1..5 shortcuts
+│   ├── modules/                        # 5 isolated studio modules + SignatureModal
+│   └── shared/                         # DropzoneCard, QueueItemCard, BeforeAfterSlider
+├── lib/
+│   ├── bg-remover/alphaMatting.ts      # Guided image filter, feather, decontamination, brush
+│   ├── ffmpeg/                         # FFmpeg CLI builder, native runner & WASM runner
+│   ├── image/                          # Sharp pipeline & pure TS BMP/ICO codecs
+│   ├── memory/objectUrlManager.ts      # Tracked ObjectURL registry for leak prevention
+│   ├── pdf/                            # pdf-lib engine & pdf.js client renderer
+│   ├── utils/formatters.ts             # Byte formatting, delta calculation, download helpers
+│   └── zip/batchZip.ts                 # JSZip batch exporter with filename deduplication
+├── scripts/sync-vendor-assets.mjs      # Copies FFmpeg WASM core & pdf.js worker to public/vendor/
+└── tests/                              # Node.js test runner suites (16 automated tests)
+```
 
 ---
 
 ## Getting Started
 
 ```bash
-# Install dependencies
+# 1. Install dependencies
 npm install
 
-# Start development server (auto-syncs local WASM/worker assets)
+# 2. Start development server (automatically syncs WASM & worker assets to public/vendor/)
 npm run dev
 
-# Run automated unit & integration test suite
+# 3. Run automated unit & API integration tests
 npm test
 
-# Run TypeScript, ESLint, and Production Build checks
+# 4. Run TypeScript, ESLint, and Production Build checks
 npm run typecheck
 npm run lint
 npm run build
+
+# 5. Start production server
+npm start
 ```
 
-Open `http://localhost:3000` in your browser.
+Open `http://localhost:3000` in your browser. Optional system binary: install `ffmpeg` / `ffprobe` on the host OS to enable **Turbo Native** hardware acceleration for Audio/Video and GIF processing.

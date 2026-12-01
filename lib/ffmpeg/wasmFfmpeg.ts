@@ -115,10 +115,11 @@ export class WasmFfmpegRunner {
       throw new Error("Conversion cancelled");
     }
 
-    const srcExt = getFileExtension(params.file.name) || "bin";
+    const srcExt = (getFileExtension(params.file.name) || "bin").replace(/[^a-z0-9]/gi, "") || "bin";
     const stamp = Date.now().toString(36);
     const inputName = `in_${stamp}.${srcExt}`;
-    const outputName = `out_${stamp}.${params.outputExt}`;
+    const safeOutExt = params.outputExt.replace(/[^a-z0-9]/gi, "") || "bin";
+    const outputName = `out_${stamp}.${safeOutExt}`;
     const rawArgs = params.buildArgs(inputName, outputName);
 
     const progressHandler = ({ progress }: { progress: number }) => {
@@ -198,8 +199,10 @@ export class WasmFfmpegRunner {
     const targetW =
       params.width && params.width > 0
         ? Math.max(16, Math.round(params.width))
-        : firstDims.w;
-    const targetH = Math.max(16, Math.round((firstDims.h / firstDims.w) * targetW));
+        : firstDims.w || 500;
+    const safeFirstW = firstDims.w || targetW;
+    const safeFirstH = firstDims.h || targetW;
+    const targetH = Math.max(16, Math.round((safeFirstH / safeFirstW) * targetW));
 
     const stamp = Date.now().toString(36);
     const writtenFiles: string[] = [];

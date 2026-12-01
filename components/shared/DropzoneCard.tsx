@@ -62,7 +62,7 @@ export function DropzoneCard({
       <div className="space-y-2">
         <div
           {...getRootProps()}
-          className={`border border-dashed rounded-xl px-4 py-3 flex items-center justify-between transition-all cursor-pointer ${
+          className={`border border-dashed rounded-xl px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 transition-all cursor-pointer ${
             disabled
               ? "opacity-50 cursor-not-allowed border-white/10 bg-[#060606]"
               : isDragActive
@@ -71,8 +71,8 @@ export function DropzoneCard({
           }`}
         >
           <input {...getInputProps()} />
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-black border border-white/15 flex items-center justify-center">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 shrink-0 rounded-lg bg-black border border-white/15 flex items-center justify-center">
               <Plus
                 className={`w-4 h-4 ${
                   isDragActive ? "text-cyan-400" : "text-cyan-300"
@@ -93,13 +93,13 @@ export function DropzoneCard({
               {formatBadges.slice(0, 5).map((fmt) => (
                 <span
                   key={fmt}
-                  className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-black text-cyan-300 border border-cyan-400/25"
+                  className="text-[12px] font-mono uppercase px-1.5 py-0.5 rounded bg-black text-cyan-300 border border-cyan-400/25"
                 >
                   {fmt}
                 </span>
               ))}
               {formatBadges.length > 5 && (
-                <span className="text-[10px] font-mono text-white/50">
+                <span className="text-[12px] font-mono text-white/50">
                   +{formatBadges.length - 5}
                 </span>
               )}
@@ -125,7 +125,7 @@ export function DropzoneCard({
     <div className="space-y-3">
       <div
         {...getRootProps()}
-        className={`group relative border-2 border-dashed rounded-2xl p-10 sm:p-14 flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+        className={`group relative border-2 border-dashed rounded-2xl p-6 sm:p-10 lg:p-14 flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
           disabled
             ? "opacity-50 cursor-not-allowed border-white/10 bg-[#060606]"
             : isDragActive
@@ -164,7 +164,7 @@ export function DropzoneCard({
             {formatBadges.map((fmt) => (
               <span
                 key={fmt}
-                className={`text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${
+                className={`text-[13px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${
                   isDragActive
                     ? "border-cyan-400/50 bg-cyan-400/15 text-cyan-200"
                     : "bg-black border-white/15 text-white/75 group-hover:border-cyan-400/30 group-hover:text-cyan-200"
@@ -176,7 +176,7 @@ export function DropzoneCard({
           </div>
         )}
 
-        <p className="mt-4 text-[11px] text-white/45 font-mono">
+        <p className="mt-4 text-[13px] text-white/45 font-mono">
           {multiple ? "Batch upload enabled" : "Single file workspace"} • Up to{" "}
           {formatBytes(maxSizeBytes, 0)} per file
         </p>

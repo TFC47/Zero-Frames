@@ -391,7 +391,7 @@ export function GifStudioModule() {
   return (
     <div className="space-y-6">
       {/* Mode Navigation Tabs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 bg-[#060606] border border-white/10 rounded-2xl p-1.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 bg-[#060606] border border-white/10 rounded-2xl p-1.5">
         {(
           [
             {
@@ -445,21 +445,21 @@ export function GifStudioModule() {
                 <p className="text-xs sm:text-sm font-semibold truncate">
                   {tab.label}
                 </p>
-                <p className="text-[11px] text-white/45 truncate">{tab.sub}</p>
+                <p className="text-[13px] text-white/45 truncate">{tab.sub}</p>
               </div>
             </button>
           );
         })}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
         {/* Left Studio Controls */}
-        <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
+        <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-5">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white">
               GIF Synthesis Controls
             </h2>
-            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[10px] font-mono">
+            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[12px] font-mono">
               <button
                 onClick={() => setEngineMode("hybrid")}
                 className={`px-2 py-0.5 rounded ${
@@ -523,12 +523,12 @@ export function GifStudioModule() {
                 onChange={(e) => setFps(Number(e.target.value))}
                 className="w-full accent-cyan-400 cursor-pointer"
               />
-              <div className="flex gap-1">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                 {[8, 12, 15, 20, 24, 30].map((v) => (
                   <button
                     key={v}
                     onClick={() => setFps(v)}
-                    className={`flex-1 py-1 rounded text-[10px] font-mono border ${
+                    className={`py-1 rounded text-[12px] font-mono border ${
                       fps === v
                         ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
                         : "bg-black border-white/10 text-white/50 hover:text-white"
@@ -628,7 +628,7 @@ export function GifStudioModule() {
                       <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                       2-Pass HD Palette (palettegen)
                     </span>
-                    <span className="text-[11px] text-white/45">
+                    <span className="text-[13px] text-white/45">
                       Eliminates color banding & preserves crisp gradients
                     </span>
                   </div>
@@ -643,7 +643,7 @@ export function GifStudioModule() {
                 {useTwoPassPalette && (
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <span className="text-[10px] font-mono text-white/50 block mb-1">
+                      <span className="text-[12px] font-mono text-white/50 block mb-1">
                         MAX COLORS
                       </span>
                       <select
@@ -658,7 +658,7 @@ export function GifStudioModule() {
                       </select>
                     </div>
                     <div>
-                      <span className="text-[10px] font-mono text-white/50 block mb-1">
+                      <span className="text-[12px] font-mono text-white/50 block mb-1">
                         DITHERING
                       </span>
                       <select
@@ -724,7 +724,7 @@ export function GifStudioModule() {
         </div>
 
         {/* Right Interactive Canvas / Timeline / Frame Sequencer */}
-        <div className="lg:col-span-8 space-y-4">
+        <div className="lg:col-span-7 xl:col-span-8 space-y-4">
           {/* Output Preview Card when completed */}
           {outputUrl && outputBlob && (
             <div className="bg-[#060606] border border-cyan-400/45 rounded-2xl p-5 space-y-4 shadow-[0_0_30px_rgba(34,211,238,0.08)]">
@@ -897,7 +897,7 @@ export function GifStudioModule() {
                         }}
                         className="bg-black border border-white/15 hover:border-cyan-400/60 rounded-xl p-2.5 space-y-2 transition-all cursor-grab active:cursor-grabbing"
                       >
-                        <div className="flex items-center justify-between text-[11px] font-mono text-white/65">
+                        <div className="flex items-center justify-between text-[13px] font-mono text-white/65">
                           <span className="flex items-center gap-1">
                             <GripVertical className="w-3.5 h-3.5 text-white/35" />
                             #{idx + 1}
@@ -934,7 +934,7 @@ export function GifStudioModule() {
                         />
 
                         <div className="flex items-center justify-between gap-1 pt-0.5">
-                          <span className="text-[10px] text-white/50 flex items-center gap-1">
+                          <span className="text-[12px] text-white/50 flex items-center gap-1">
                             <Clock className="w-3 h-3 text-cyan-400" /> Delay
                           </span>
                           <div className="flex items-center gap-1">
@@ -954,7 +954,7 @@ export function GifStudioModule() {
                               }}
                               className="w-16 bg-[#060606] border border-white/15 rounded px-1.5 py-0.5 text-xs font-mono text-right text-cyan-300 focus:border-cyan-400 focus:outline-none"
                             />
-                            <span className="text-[10px] font-mono text-white/45">
+                            <span className="text-[12px] font-mono text-white/45">
                               ms
                             </span>
                           </div>
@@ -1082,7 +1082,8 @@ export function GifStudioModule() {
                           setCurrentTime(e.currentTarget.currentTime)
                         }
                         onLoadedMetadata={(e) => {
-                          const dur = e.currentTarget.duration || 0;
+                          const rawDur = e.currentTarget.duration;
+                          const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
                           setVideoDuration(dur);
                           setEndTime(Number(dur.toFixed(1)));
                           computeCoordsFromDefaultPercent();
@@ -1112,7 +1113,8 @@ export function GifStudioModule() {
                       setCurrentTime(e.currentTarget.currentTime)
                     }
                     onLoadedMetadata={(e) => {
-                      const dur = e.currentTarget.duration || 0;
+                      const rawDur = e.currentTarget.duration;
+                      const dur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
                       setVideoDuration(dur);
                       setEndTime(Number(dur.toFixed(1)));
                     }}
@@ -1188,7 +1190,7 @@ export function GifStudioModule() {
                             )
                           )
                         }
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
+                        className="px-2.5 py-1.5 rounded-lg text-[13px] bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
                       >
                         Use Playhead
                       </button>
@@ -1222,7 +1224,7 @@ export function GifStudioModule() {
                             )
                           )
                         }
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
+                        className="px-2.5 py-1.5 rounded-lg text-[13px] bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
                       >
                         Use Playhead
                       </button>

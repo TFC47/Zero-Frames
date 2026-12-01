@@ -377,15 +377,15 @@ export function MediaConverterModule() {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
         {/* Left Configuration Sidebar */}
-        <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
+        <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-5">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
               <Sliders className="w-4 h-4 text-cyan-400" />
               Transcode Controls
             </h2>
-            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[10px] font-mono">
+            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[12px] font-mono">
               <button
                 onClick={() => setEngineMode("hybrid")}
                 title="Uses local Native FFmpeg when available, falls back to WASM"
@@ -466,9 +466,9 @@ export function MediaConverterModule() {
           {/* Video Specific Parameters */}
           {!targetIsAudio && (
             <div className="space-y-3 pt-3 border-t border-white/10">
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[11px] font-mono text-white/55 block mb-1">
+                  <label className="text-[13px] font-mono text-white/55 block mb-1">
                     RESOLUTION
                   </label>
                   <select
@@ -486,7 +486,7 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-mono text-white/55 block mb-1">
+                  <label className="text-[13px] font-mono text-white/55 block mb-1">
                     FRAME RATE (FPS)
                   </label>
                   <select
@@ -503,9 +503,9 @@ export function MediaConverterModule() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[11px] font-mono text-white/55 block mb-1">
+                  <label className="text-[13px] font-mono text-white/55 block mb-1">
                     VIDEO BITRATE
                   </label>
                   <select
@@ -523,7 +523,7 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-mono text-white/55 block mb-1">
+                  <label className="text-[13px] font-mono text-white/55 block mb-1">
                     CODEC PRESET
                   </label>
                   <select
@@ -559,7 +559,7 @@ export function MediaConverterModule() {
             <div className="space-y-3 pt-3 border-t border-white/10">
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[11px] font-mono text-white/55 block mb-1">
+                  <label className="text-[13px] font-mono text-white/55 block mb-1">
                     AUDIO BITRATE
                   </label>
                   <select
@@ -577,7 +577,7 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-mono text-white/55 block mb-1">
+                  <label className="text-[13px] font-mono text-white/55 block mb-1">
                     SAMPLE RATE
                   </label>
                   <select
@@ -596,7 +596,7 @@ export function MediaConverterModule() {
               </div>
 
               <div>
-                <label className="text-[11px] font-mono text-white/55 block mb-1">
+                <label className="text-[13px] font-mono text-white/55 block mb-1">
                   AUDIO CHANNELS
                 </label>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -649,7 +649,7 @@ export function MediaConverterModule() {
             )}
           </button>
 
-          <p className="text-[11px] text-white/45 flex items-center gap-1.5">
+          <p className="text-[13px] text-white/45 flex items-center gap-1.5">
             <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             {engineMode === "hybrid" && nativeAvailable
               ? "Hybrid Turbo active: hardware FFmpeg with instant cancellation."
@@ -658,7 +658,7 @@ export function MediaConverterModule() {
         </div>
 
         {/* Right Dropzone & Queue */}
-        <div className="lg:col-span-8 space-y-4">
+        <div className="lg:col-span-7 xl:col-span-8 space-y-4">
           <DropzoneCard
             onFilesAccepted={handleFilesAccepted}
             accept={ACCEPTED_MEDIA_TYPES}

@@ -159,3 +159,30 @@ test("Image Converter enforces resize by pixels, percent, aspect ratio lock, and
   ]);
   assert.equal(isHeicBuffer(fakeHeicHeader), true);
 });
+
+test("Image Converter swaps dimensions on EXIF Orientation 6 before percent resize and guards NaN quality", async () => {
+  // 160x100 raw JPEG tagged with EXIF Orientation 6 (90° CW -> displayed as 100x160 portrait)
+  const orientedJpeg = await sharp({
+    create: {
+      width: 160,
+      height: 100,
+      channels: 3,
+      background: { r: 24, g: 180, b: 220 },
+    },
+  })
+    .withMetadata({
+      orientation: 6,
+    })
+    .jpeg({ quality: 92 })
+    .toBuffer();
+
+  const scaled = await convertImageBuffer(new Uint8Array(orientedJpeg), {
+    targetFormat: "png",
+    resizeMode: "percent",
+    scalePercent: 50,
+    quality: Number.NaN,
+  });
+
+  assert.equal(scaled.width, 50);
+  assert.equal(scaled.height, 80);
+});

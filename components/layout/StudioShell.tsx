@@ -85,7 +85,15 @@ export function StudioShell({
     STUDIO_TOOLS.find((t) => t.id === activeTool) ?? STUDIO_TOOLS[0];
 
   useEffect(() => {
+    document.body.style.overflow = mobileMenuOpen ? "hidden" : "";
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
       if (!e.altKey) return;
       const idx = Number(e.key) - 1;
       if (idx >= 0 && idx < STUDIO_TOOLS.length) {
@@ -108,7 +116,7 @@ export function StudioShell({
           <span className="text-lg font-bold tracking-tight text-white">
             Zero<span className="text-cyan-400">-Frames</span>
           </span>
-          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-400/10 text-amber-300 border border-amber-400/35">
+          <span className="text-[12px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-400/10 text-amber-300 border border-amber-400/35">
             PRO
           </span>
         </div>
@@ -124,8 +132,8 @@ export function StudioShell({
       {/* Sidebar Navigation */}
       <aside
         className={`${
-          mobileMenuOpen ? "fixed inset-x-0 top-[57px] bottom-0 z-30 flex" : "hidden"
-        } lg:flex lg:sticky lg:top-0 lg:h-screen w-full lg:w-72 shrink-0 bg-black border-r border-white/10 flex-col justify-between p-4 overflow-y-auto`}
+          mobileMenuOpen ? "fixed inset-0 pt-[72px] z-30 flex" : "hidden"
+        } lg:flex lg:sticky lg:top-0 lg:h-screen w-full lg:w-64 xl:w-72 shrink-0 bg-black border-r border-white/10 flex-col justify-between p-4 overflow-y-auto`}
       >
         <div className="space-y-6">
           {/* Brand Header */}
@@ -139,12 +147,12 @@ export function StudioShell({
                   Zero<span className="text-cyan-400">-Frames</span>
                 </span>
                 {/* Special Gold Prestige Badge */}
-                <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-400/10 text-amber-300 border border-amber-400/40">
+                <span className="inline-flex items-center gap-1 text-[12px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-400/10 text-amber-300 border border-amber-400/40">
                   <Crown className="w-2.5 h-2.5 text-amber-400" />
                   Studio
                 </span>
               </div>
-              <p className="text-[11px] text-white/45">
+              <p className="text-[13px] text-white/45">
                 All-in-One Media & PDF Suite
               </p>
             </div>
@@ -152,7 +160,7 @@ export function StudioShell({
 
           {/* Tool Navigation List */}
           <nav className="space-y-1.5" aria-label="Studio Modules">
-            <p className="px-2.5 text-[10px] font-mono uppercase tracking-widest text-white/40 mb-2">
+            <p className="px-2.5 text-[12px] font-mono uppercase tracking-widest text-white/40 mb-2">
               Core Workspaces
             </p>
             {STUDIO_TOOLS.map((tool) => {
@@ -190,7 +198,7 @@ export function StudioShell({
                         {tool.shortName}
                       </span>
                       <span
-                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                        className={`text-[12px] font-mono px-1.5 py-0.5 rounded border ${
                           tool.isGoldBadge
                             ? "bg-amber-400/10 text-amber-300 border-amber-400/35"
                             : isActive
@@ -201,7 +209,7 @@ export function StudioShell({
                         {tool.badge}
                       </span>
                     </div>
-                    <p className="text-[11px] text-white/45 truncate mt-0.5">
+                    <p className="text-[13px] text-white/45 truncate mt-0.5">
                       {tool.name}
                     </p>
                   </div>
@@ -218,10 +226,10 @@ export function StudioShell({
               <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
               <span>Private Local Pipeline</span>
             </div>
-            <p className="text-[11px] text-white/55 leading-relaxed">
+            <p className="text-[13px] text-white/55 leading-relaxed">
               Zero external cloud storage. Files process directly in WASM/WebGPU & local memory with auto URL cleanup.
             </p>
-            <div className="flex items-center justify-between pt-1 text-[10px] font-mono text-white/45">
+            <div className="flex items-center justify-between pt-1 text-[12px] font-mono text-white/45">
               <span className="flex items-center gap-1">
                 <Zap className="w-3 h-3 text-amber-400" /> Shortcuts
               </span>
@@ -234,10 +242,10 @@ export function StudioShell({
       {/* Main Studio Workspace */}
       <div className="flex-1 min-w-0 flex flex-col bg-black">
         {/* Workspace Header */}
-        <header className="border-b border-white/10 bg-black/85 backdrop-blur-sm px-6 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <header className="border-b border-white/10 bg-black/85 backdrop-blur-sm px-4 sm:px-6 py-4 sm:py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <div className="flex items-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight text-white">
+              <h1 className="text-xl sm:text-2xl lg:text-3xl font-extrabold tracking-tight text-white">
                 {currentMeta.name.split("&")[0]}
                 {currentMeta.name.includes("&") && (
                   <span className="text-cyan-400">
@@ -246,11 +254,11 @@ export function StudioShell({
                 )}
               </h1>
               {currentMeta.isGoldBadge ? (
-                <span className="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-400/10 border border-amber-400/40 text-amber-300">
+                <span className="hidden sm:inline-block text-[13px] font-mono px-2 py-0.5 rounded-md bg-amber-400/10 border border-amber-400/40 text-amber-300">
                   {currentMeta.badge}
                 </span>
               ) : (
-                <span className="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10 text-cyan-300">
+                <span className="hidden sm:inline-block text-[13px] font-mono px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/10 text-cyan-300">
                   {currentMeta.shortcut}
                 </span>
               )}
@@ -280,7 +288,7 @@ export function StudioShell({
         </header>
 
         {/* Active Module Content */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-5 lg:p-6 xl:p-8 max-w-7xl w-full mx-auto">
           {children}
         </main>
       </div>

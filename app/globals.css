@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@fontsource-variable/nunito";
 
 :root {
   --background: #000000;
@@ -8,15 +9,75 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: "Nunito Variable", "Nunito", ui-rounded, system-ui, sans-serif;
+  --font-mono: "Nunito Variable", ui-rounded, ui-monospace, monospace;
+}
+
+/* Larger, rounded base typography. All rem-based Tailwind sizes scale from here. */
+html {
+  font-size: 17px;
+  -webkit-text-size-adjust: 100%;
+}
+
+@media (min-width: 1280px) {
+  html {
+    font-size: 18px;
+  }
 }
 
 html,
 body {
   background-color: #000000;
   color: #ffffff;
-  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  font-family: "Nunito Variable", "Nunito", ui-rounded, system-ui, sans-serif;
+  overflow-x: hidden;
+}
+
+body {
+  line-height: 1.55;
+  font-weight: 500;
+}
+
+/* Rounded-friendly monospace labels (keep numerals readable, not code-like) */
+.font-mono {
+  font-family: "Nunito Variable", "Nunito", ui-rounded, sans-serif !important;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+@layer base {
+  /* Prevent iOS zoom-on-focus and improve touch targets on phones */
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+    font-size: 16px;
+  }
+
+  /* Friendlier rounded corners on controls (low specificity so Tailwind rounded-* always wins) */
+  :where(button, select, input[type="number"], input[type="text"], textarea) {
+    border-radius: 0.85rem;
+  }
+
+  @media (max-width: 1023px) {
+    :where(
+        select,
+        input[type="number"],
+        input[type="text"],
+        button:not(.rounded-full):not([class*="p-0"]):not([class*="p-1"]):not([class*="w-6"]):not([class*="w-7"]):not([class*="h-6"]):not([class*="h-7"])
+      ) {
+      min-height: 40px;
+    }
+    input[type="checkbox"],
+    input[type="range"],
+    input[type="color"] {
+      min-height: 0;
+    }
+    input[type="checkbox"] {
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+  }
 }
 
 /* Pure black & obsidian checkerboard backdrop for transparency previews */

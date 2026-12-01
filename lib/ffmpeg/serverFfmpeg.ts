@@ -117,14 +117,14 @@ export async function convertMediaBufferServer(
   signal?: AbortSignal
 ): Promise<FfmpegExecOutput> {
   return withTempDir(async (dir) => {
-    const srcExt = getFileExtension(sourceFilename) || "bin";
-    const inputPath = path.join(dir, `input.${srcExt}`);
+    const safeExt = (getFileExtension(sourceFilename) || "bin").replace(/[^a-z0-9]/gi, "") || "bin";
+    const inputPath = path.join(dir, `input.${safeExt}`);
     const outExt = config.targetFormat.toLowerCase();
     const outputPath = path.join(dir, `output.${outExt}`);
 
     await fs.writeFile(inputPath, inputBytes);
 
-    let inputIsAudioOnly = isAudioFormat(srcExt);
+    let inputIsAudioOnly = isAudioFormat(safeExt);
     if (!isAudioFormat(config.targetFormat)) {
       const hasVideo = await probeHasVideoStream(inputPath);
       inputIsAudioOnly = !hasVideo;
@@ -207,8 +207,11 @@ export async function assembleFramesToGifServer(
     const firstMeta = await sharp(Buffer.from(frames[0].bytes))
       .rotate()
       .metadata();
-    const firstW = firstMeta.width || 500;
-    const firstH = firstMeta.height || 500;
+    const rawFirstW = firstMeta.width || 500;
+    const rawFirstH = firstMeta.height || 500;
+    const firstOrient = firstMeta.orientation ?? 1;
+    const firstW = firstOrient >= 5 && firstOrient <= 8 ? rawFirstH : rawFirstW;
+    const firstH = firstOrient >= 5 && firstOrient <= 8 ? rawFirstW : rawFirstH;
 
     const targetW =
       options.width && options.width > 0

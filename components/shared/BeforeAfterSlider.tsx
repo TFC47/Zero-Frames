@@ -74,7 +74,7 @@ export function BeforeAfterSlider({
         setDragging(true);
         if (e.touches[0]) updateFromClientX(e.touches[0].clientX);
       }}
-      className="relative select-none rounded-xl overflow-hidden border border-white/15 bg-checkerboard cursor-ew-resize focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
+      className="relative select-none touch-none rounded-xl overflow-hidden border border-white/15 bg-checkerboard cursor-ew-resize focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
       style={afterBackdropStyle}
     >
       {/* After (full base layer) */}
@@ -111,10 +111,10 @@ export function BeforeAfterSlider({
       </div>
 
       {/* Badges */}
-      <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-black/90 border border-white/20 text-[11px] font-mono text-white pointer-events-none">
+      <div className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 max-w-[44%] truncate px-2.5 py-1 rounded-md bg-black/90 border border-white/20 text-[12px] sm:text-[13px] font-mono text-white pointer-events-none">
         {beforeLabel}
       </div>
-      <div className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-black/90 border border-cyan-400/50 text-[11px] font-mono text-cyan-300 pointer-events-none">
+      <div className="absolute top-2.5 right-2.5 sm:top-3 sm:right-3 max-w-[44%] truncate px-2.5 py-1 rounded-md bg-black/90 border border-cyan-400/50 text-[12px] sm:text-[13px] font-mono text-cyan-300 pointer-events-none">
         {afterLabel}
       </div>
     </div>

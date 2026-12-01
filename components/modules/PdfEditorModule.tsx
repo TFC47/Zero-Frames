@@ -426,7 +426,21 @@ export function PdfEditorModule() {
     };
   };
 
-  const handleOverlayMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+  const startDragAnnotation = (
+    e: React.PointerEvent<HTMLDivElement>,
+    ann: Exclude<PdfAnnotation, { kind: "draw" }>
+  ) => {
+    e.stopPropagation();
+    setSelectedAnnId(ann.id);
+    const { nx, ny } = getNormCoords(e.clientX, e.clientY);
+    setDraggingAnn({
+      id: ann.id,
+      offsetX: nx - ann.nx,
+      offsetY: ny - ann.ny,
+    });
+  };
+
+  const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!currentPage) return;
     const { nx, ny } = getNormCoords(e.clientX, e.clientY);
 
@@ -461,7 +475,7 @@ export function PdfEditorModule() {
     }
   };
 
-  const handleOverlayMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleOverlayPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const { nx, ny } = getNormCoords(e.clientX, e.clientY);
 
     if (draggingAnn) {
@@ -488,7 +502,7 @@ export function PdfEditorModule() {
     }
   };
 
-  const handleOverlayMouseUp = useCallback(() => {
+  const handleOverlayPointerUp = useCallback(() => {
     if (draggingAnn) {
       setDraggingAnn(null);
       return;
@@ -537,12 +551,16 @@ export function PdfEditorModule() {
     tool,
   ]);
 
-  // Ensure mouseup outside the PDF page border cleanly finalizes drags/strokes
+  // Ensure pointer release outside the PDF page border cleanly finalizes drags/strokes
   useEffect(() => {
     if (!draggingAnn && !draftBox && draftStroke.length === 0) return;
-    window.addEventListener("mouseup", handleOverlayMouseUp);
-    return () => window.removeEventListener("mouseup", handleOverlayMouseUp);
-  }, [draftBox, draftStroke.length, draggingAnn, handleOverlayMouseUp]);
+    window.addEventListener("pointerup", handleOverlayPointerUp);
+    window.addEventListener("pointercancel", handleOverlayPointerUp);
+    return () => {
+      window.removeEventListener("pointerup", handleOverlayPointerUp);
+      window.removeEventListener("pointercancel", handleOverlayPointerUp);
+    };
+  }, [draftBox, draftStroke.length, draggingAnn, handleOverlayPointerUp]);
 
   const getSourceBytesMap = () => {
     const map = new Map<string, Uint8Array>();
@@ -843,8 +861,8 @@ export function PdfEditorModule() {
 
       {/* MODE 2: Images -> PDF Builder */}
       {workspaceMode === "images-to-pdf" ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
+          <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white">
               Document Layout
             </h2>
@@ -924,7 +942,7 @@ export function PdfEditorModule() {
             </button>
           </div>
 
-          <div className="lg:col-span-8 space-y-4">
+          <div className="lg:col-span-7 xl:col-span-8 space-y-4">
             <DropzoneCard
               onFilesAccepted={(files) => {
                 const next = files.map((f) => ({
@@ -1093,7 +1111,7 @@ export function PdfEditorModule() {
             </div>
 
             {/* Right Toolbar: Merge PDF + Zoom + Clear */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <label className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-400/15 text-cyan-300 border border-cyan-400/40 hover:bg-cyan-400/25 flex items-center gap-1.5 cursor-pointer">
                 <FilePlus2 className="w-3.5 h-3.5" />
                 Merge PDF
@@ -1119,7 +1137,7 @@ export function PdfEditorModule() {
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
-                <span className="text-[11px] font-mono px-1.5 text-white">
+                <span className="text-[13px] font-mono px-1.5 text-white">
                   {zoom}%
                 </span>
                 <button
@@ -1332,15 +1350,17 @@ export function PdfEditorModule() {
             </div>
           )}
 
-          {/* 3-Column Studio Layout */}
+          {/* 3-Column Studio Layout (Horizontal page strip on mobile/laptop, 3-col on xl) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left Thumbnail Sidebar */}
-            <div className="lg:col-span-3 bg-[#060606] border border-white/10 rounded-2xl p-3 max-h-[72vh] overflow-y-auto space-y-2.5">
+            <div className="lg:col-span-12 xl:col-span-3 bg-[#060606] border border-white/10 rounded-2xl p-3 xl:max-h-[72vh] xl:overflow-y-auto space-y-2.5">
               <div className="flex items-center justify-between px-1 pb-1 border-b border-white/10 text-xs font-mono text-white/55">
                 <span>PAGES ({pages.length})</span>
-                <span>Drag to reorder</span>
+                <span className="hidden xl:inline">Drag to reorder</span>
+                <span className="xl:hidden">Scroll or drag</span>
               </div>
 
+              <div className="flex flex-row xl:flex-col gap-2.5 overflow-x-auto xl:overflow-x-visible pb-1 xl:pb-0">
               {pages.map((p, idx) => {
                 const isSelected = idx === selectedPageIdx;
                 return (
@@ -1356,13 +1376,13 @@ export function PdfEditorModule() {
                       setDragPageIdx(null);
                     }}
                     onClick={() => setSelectedPageIdx(idx)}
-                    className={`rounded-xl p-2 border transition-all cursor-pointer ${
+                    className={`w-40 shrink-0 xl:w-full rounded-xl p-2 border transition-all cursor-pointer ${
                       isSelected
                         ? "bg-[#091114] border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.12)]"
                         : "bg-black border-white/10 hover:border-white/30"
                     }`}
                   >
-                    <div className="flex items-center justify-between text-[11px] font-mono text-white/60 mb-1.5">
+                    <div className="flex items-center justify-between text-[13px] font-mono text-white/60 mb-1.5">
                       <span className="flex items-center gap-1 text-white font-semibold">
                         <GripVertical className="w-3.5 h-3.5 text-white/35" />
                         Page {idx + 1}
@@ -1400,11 +1420,11 @@ export function PdfEditorModule() {
                       <img
                         src={thumbUrls[p.id]}
                         alt={`Page ${idx + 1}`}
-                        className="w-full h-36 object-contain bg-black rounded border border-white/10"
+                        className="w-full h-24 xl:h-36 object-contain bg-black rounded border border-white/10"
                       />
                     )}
 
-                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-white/45 truncate">
+                    <div className="mt-1.5 flex items-center justify-between text-[12px] text-white/45 truncate">
                       <span className="truncate">{p.sourceDocName}</span>
                       {p.annotations.length > 0 && (
                         <span className="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/35 font-mono">
@@ -1416,18 +1436,21 @@ export function PdfEditorModule() {
                   </div>
                 );
               })}
+              </div>
             </div>
 
             {/* Center Interactive WYSIWYG Page Canvas */}
-            <div className="lg:col-span-6 bg-black border border-white/15 rounded-2xl p-4 max-h-[72vh] overflow-auto flex justify-center items-start">
+            <div className="lg:col-span-8 xl:col-span-6 bg-black border border-white/15 rounded-2xl p-2.5 sm:p-4 max-h-[65vh] lg:max-h-[72vh] overflow-auto flex justify-center items-start">
               {mainPageUrl && currentPage ? (
                 <div
                   ref={pageContainerRef}
-                  onMouseDown={handleOverlayMouseDown}
-                  onMouseMove={handleOverlayMouseMove}
-                  onMouseUp={handleOverlayMouseUp}
+                  onPointerDown={handleOverlayPointerDown}
+                  onPointerMove={handleOverlayPointerMove}
+                  onPointerUp={handleOverlayPointerUp}
                   style={{ width: `${zoom}%`, maxWidth: "820px" }}
                   className={`relative select-none shadow-2xl border border-white/25 bg-white ${
+                    tool !== "select" || draggingAnn ? "touch-none" : ""
+                  } ${
                     tool === "text"
                       ? "cursor-text"
                       : tool === "select"
@@ -1487,19 +1510,7 @@ export function PdfEditorModule() {
                       return (
                         <div
                           key={ann.id}
-                          onMouseDown={(e) => {
-                            e.stopPropagation();
-                            setSelectedAnnId(ann.id);
-                            const { nx, ny } = getNormCoords(
-                              e.clientX,
-                              e.clientY
-                            );
-                            setDraggingAnn({
-                              id: ann.id,
-                              offsetX: nx - ann.nx,
-                              offsetY: ny - ann.ny,
-                            });
-                          }}
+                          onPointerDown={(e) => startDragAnnotation(e, ann)}
                           style={{
                             left: `${ann.nx * 100}%`,
                             top: `${ann.ny * 100}%`,
@@ -1509,7 +1520,7 @@ export function PdfEditorModule() {
                               ann.kind === "redact" ? "#000000" : ann.color,
                             opacity: ann.kind === "redact" ? 1 : 0.36,
                           }}
-                          className={`absolute cursor-move ${
+                          className={`absolute cursor-move touch-none ${
                             isSel ? "ring-2 ring-cyan-400" : ""
                           } ${
                             ann.kind === "redact"
@@ -1524,19 +1535,7 @@ export function PdfEditorModule() {
                       return (
                         <div
                           key={ann.id}
-                          onMouseDown={(e) => {
-                            e.stopPropagation();
-                            setSelectedAnnId(ann.id);
-                            const { nx, ny } = getNormCoords(
-                              e.clientX,
-                              e.clientY
-                            );
-                            setDraggingAnn({
-                              id: ann.id,
-                              offsetX: nx - ann.nx,
-                              offsetY: ny - ann.ny,
-                            });
-                          }}
+                          onPointerDown={(e) => startDragAnnotation(e, ann)}
                           style={{
                             left: `${ann.nx * 100}%`,
                             top: `${ann.ny * 100}%`,
@@ -1550,7 +1549,7 @@ export function PdfEditorModule() {
                                   ? "monospace"
                                   : "sans-serif",
                           }}
-                          className={`absolute cursor-move whitespace-pre px-1 rounded ${
+                          className={`absolute cursor-move touch-none whitespace-pre px-1 rounded ${
                             isSel
                               ? "ring-2 ring-cyan-500 bg-cyan-400/15"
                               : "hover:ring-1 hover:ring-cyan-400"
@@ -1565,26 +1564,14 @@ export function PdfEditorModule() {
                       return (
                         <div
                           key={ann.id}
-                          onMouseDown={(e) => {
-                            e.stopPropagation();
-                            setSelectedAnnId(ann.id);
-                            const { nx, ny } = getNormCoords(
-                              e.clientX,
-                              e.clientY
-                            );
-                            setDraggingAnn({
-                              id: ann.id,
-                              offsetX: nx - ann.nx,
-                              offsetY: ny - ann.ny,
-                            });
-                          }}
+                          onPointerDown={(e) => startDragAnnotation(e, ann)}
                           style={{
                             left: `${ann.nx * 100}%`,
                             top: `${ann.ny * 100}%`,
                             width: `${ann.nw * 100}%`,
                             height: `${ann.nh * 100}%`,
                           }}
-                          className={`absolute cursor-move ${
+                          className={`absolute cursor-move touch-none ${
                             isSel
                               ? "ring-2 ring-cyan-500"
                               : "hover:ring-1 hover:ring-cyan-400"
@@ -1630,14 +1617,14 @@ export function PdfEditorModule() {
             </div>
 
             {/* Right Export, Split, Compress & Convert Panel */}
-            <div className="lg:col-span-3 space-y-4">
+            <div className="lg:col-span-4 xl:col-span-3 space-y-4">
               {/* 1. Save Edited / Merged PDF */}
               <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
                   Export Edited PDF
                 </h3>
 
-                <label className="flex items-start gap-2 text-[11px] text-white/60 cursor-pointer">
+                <label className="flex items-start gap-2 text-[13px] text-white/60 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={flattenRedactions}
@@ -1676,14 +1663,14 @@ export function PdfEditorModule() {
                   <button
                     onClick={handleExtractRange}
                     disabled={Boolean(busyLabel)}
-                    className="py-2 px-2 rounded-lg text-[11px] font-medium bg-white/5 border border-white/15 text-white hover:border-cyan-400/50 hover:text-cyan-300 transition-colors"
+                    className="py-2 px-2 rounded-lg text-[13px] font-medium bg-white/5 border border-white/15 text-white hover:border-cyan-400/50 hover:text-cyan-300 transition-colors"
                   >
                     Extract Range
                   </button>
                   <button
                     onClick={handleSplitAllZip}
                     disabled={Boolean(busyLabel)}
-                    className="py-2 px-2 rounded-lg text-[11px] font-semibold bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 transition-colors"
+                    className="py-2 px-2 rounded-lg text-[13px] font-semibold bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 transition-colors"
                   >
                     Split All (.zip)
                   </button>

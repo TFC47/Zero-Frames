@@ -566,7 +566,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               </div>
             </div>
 
-            <div className="flex rounded-xl bg-black border border-white/15 p-1 text-xs font-mono">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1 rounded-xl bg-black border border-white/15 p-1 text-xs font-mono w-full sm:w-auto">
               {(
                 [
                   { id: "isnet", label: "ISNet FP32 (Ultra)", isGold: true },
@@ -614,9 +614,9 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
           {/* Left Studio Refine, Brush & Background Sidebar */}
-          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
+          <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-5">
             {/* 1. Touch-Up Brush Controls */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -795,7 +795,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
                 Background Replacement
               </h3>
 
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-1.5">
                 {(
                   [
                     { id: "transparent", label: "Alpha" },
@@ -909,7 +909,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               </button>
 
               {lastExportSize !== null && (
-                <p className="text-center text-[11px] font-mono text-amber-300">
+                <p className="text-center text-[13px] font-mono text-amber-300">
                   Exported {imgWidth} × {imgHeight}px •{" "}
                   {formatBytes(lastExportSize)}
                 </p>
@@ -918,10 +918,10 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
           </div>
 
           {/* Right Interactive Studio Canvas & Before/After Split Comparison */}
-          <div className="lg:col-span-8 space-y-4">
+          <div className="lg:col-span-7 xl:col-span-8 space-y-4">
             {/* Top Canvas Bar */}
             <div className="bg-[#060606] border border-white/10 rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
                     { id: "brush", label: "Touch-Up Brush", icon: Brush },
@@ -962,7 +962,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
                     >
                       <ZoomOut className="w-3.5 h-3.5" />
                     </button>
-                    <span className="text-[11px] font-mono px-1.5 text-white">
+                    <span className="text-[13px] font-mono px-1.5 text-white">
                       {zoom}%
                     </span>
                     <button

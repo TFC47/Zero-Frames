@@ -107,7 +107,8 @@ export async function convertImageBuffer(
   inputBytes: Uint8Array,
   options: ImageConvertOptions
 ): Promise<ImageConvertResult> {
-  const quality = Math.max(1, Math.min(100, Math.round(options.quality ?? 85)));
+  const parsedQuality = Number.isFinite(options.quality) ? Number(options.quality) : 85;
+  const quality = Math.max(1, Math.min(100, Math.round(parsedQuality)));
   const resizeMode = options.resizeMode ?? "none";
   const lockAspect = options.lockAspectRatio ?? true;
   const stripExif = options.stripExif ?? true;
@@ -119,8 +120,12 @@ export async function convertImageBuffer(
   pipeline = pipeline.rotate();
 
   const meta = await pipeline.metadata();
-  const origW = meta.width || 1;
-  const origH = meta.height || 1;
+  const rawW = meta.width || 1;
+  const rawH = meta.height || 1;
+  const orientation = meta.orientation ?? 1;
+  // Sharp metadata() reports pre-rotation dimensions; orientations 5..8 swap width and height
+  const origW = orientation >= 5 && orientation <= 8 ? rawH : rawW;
+  const origH = orientation >= 5 && orientation <= 8 ? rawW : rawH;
 
   // Apply Resize
   if (resizeMode === "percent") {

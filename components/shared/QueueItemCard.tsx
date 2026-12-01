@@ -73,17 +73,17 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
 
   return (
     <div className="bg-[#060606] border border-white/10 hover:border-cyan-400/35 rounded-xl p-3.5 transition-colors">
-      <div className="flex items-center gap-3.5">
+      <div className="flex items-center gap-3.5 flex-wrap sm:flex-nowrap">
         {renderThumb()}
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <p className="text-sm font-medium text-white truncate max-w-[240px] sm:max-w-md">
+            <p className="text-sm font-semibold text-white truncate max-w-[60vw] sm:max-w-md">
               {item.outputFilename && item.status === "completed"
                 ? item.outputFilename
                 : item.file.name}
             </p>
-            <span className="inline-flex items-center gap-1 text-[11px] font-mono uppercase px-2 py-0.5 rounded-md bg-black border border-white/15 text-white/80">
+            <span className="inline-flex items-center gap-1 text-[13px] font-mono uppercase px-2 py-0.5 rounded-md bg-black border border-white/15 text-white/80">
               <span>{item.sourceFormat || "RAW"}</span>
               <ArrowRight className="w-3 h-3 text-cyan-400" />
               <span className="text-cyan-300 font-semibold">{item.targetFormat}</span>
@@ -100,7 +100,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
                 </span>
                 {delta && (
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                    className={`px-1.5 py-0.5 rounded text-[12px] font-semibold ${
                       delta.tone === "positive"
                         ? "bg-cyan-400/15 text-cyan-300 border border-cyan-400/35"
                         : delta.tone === "negative"
@@ -128,7 +128,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
         </div>
 
         {/* Status + Actions */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
           {item.status === "processing" && (
             <>
               <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-cyan-300 mr-1">

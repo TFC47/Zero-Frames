@@ -10,9 +10,27 @@ import { dispatchIdleMemorySweep } from "@/lib/memory/objectUrlManager";
 
 function ModuleLoadingSkeleton({ label }: { label: string }) {
   return (
-    <div className="bg-[#060606] border border-white/10 rounded-2xl p-12 flex flex-col items-center justify-center gap-3 text-xs text-white/65">
-      <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
-      <span className="font-mono">Loading {label} engine...</span>
+    <div className="bg-[#060606] border border-white/10 rounded-2xl p-6 sm:p-8 space-y-6 animate-zf-fade-up">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 text-xs text-cyan-300 font-mono">
+          <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+          <span>Initializing {label} engine...</span>
+        </div>
+        <div className="h-5 w-24 rounded-full zf-skeleton-bar" />
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-4 space-y-3 bg-black border border-white/10 rounded-2xl p-5">
+          <div className="h-4 w-32 rounded zf-skeleton-bar" />
+          <div className="h-10 w-full rounded-xl zf-skeleton-bar" />
+          <div className="h-10 w-full rounded-xl zf-skeleton-bar" />
+          <div className="h-24 w-full rounded-xl zf-skeleton-bar" />
+        </div>
+        <div className="lg:col-span-8 bg-black border border-dashed border-white/15 rounded-2xl p-10 flex flex-col items-center justify-center gap-3 min-h-[260px]">
+          <div className="w-14 h-14 rounded-2xl zf-skeleton-bar" />
+          <div className="h-4 w-56 rounded zf-skeleton-bar" />
+          <div className="h-3 w-72 rounded zf-skeleton-bar" />
+        </div>
+      </div>
     </div>
   );
 }
@@ -227,6 +245,7 @@ export function ZeroFramesWorkspace({
   return (
     <StudioShell
       activeTool={activeTool}
+      dirtyTools={dirtyTools}
       onSelectTool={handleSelectTool}
       seoEntry={seoEntry}
     >

@@ -43,8 +43,12 @@ export default function ToolsDirectoryPage() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 py-12 space-y-8">
-        <div className="max-w-3xl space-y-3">
+      <main className="relative flex-1 max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 py-12 space-y-8 overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-80 zf-grid-bg opacity-65"
+        />
+        <div className="relative max-w-3xl space-y-3 animate-zf-fade-up">
           <span className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider px-3 py-1 rounded-full bg-cyan-400/10 border border-cyan-400/40 text-cyan-300">
             <Sparkles className="w-3.5 h-3.5" />
             36 Dedicated Workflows • Zero Server Paywalls
@@ -57,15 +61,16 @@ export default function ToolsDirectoryPage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {TOOL_LANDING_CATALOG.map((entry) => (
+        <div className="relative grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {TOOL_LANDING_CATALOG.map((entry, idx) => (
             <Link
               key={entry.slug}
               href={`/tools/${entry.slug}`}
-              className="bg-[#060606] border border-white/10 hover:border-cyan-400 rounded-2xl p-5 space-y-3 transition-all group flex flex-col justify-between"
+              style={{ animationDelay: `${Math.min(idx, 12) * 30}ms` }}
+              className="animate-zf-card zf-card-lift bg-[#060606] border border-white/10 hover:border-cyan-400/70 hover:bg-[#080d0f] rounded-2xl p-5 space-y-3 group flex flex-col justify-between hover:shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
             >
               <div className="space-y-2">
-                <span className="inline-block text-[11px] font-mono px-2.5 py-0.5 rounded bg-black border border-white/15 text-cyan-300">
+                <span className="inline-block text-[11px] font-mono px-2.5 py-0.5 rounded bg-black border border-white/15 group-hover:border-cyan-400/40 text-cyan-300 transition-colors">
                   {entry.presetLabel}
                 </span>
                 <h2 className="text-base font-bold text-white group-hover:text-cyan-300 transition-colors">
@@ -77,7 +82,7 @@ export default function ToolsDirectoryPage() {
               </div>
               <div className="pt-2 flex items-center justify-between text-xs font-mono text-cyan-300">
                 <span>/tools/{entry.slug}</span>
-                <ArrowUpRight className="w-4 h-4" />
+                <ArrowUpRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
               </div>
             </Link>
           ))}

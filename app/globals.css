@@ -71,18 +71,23 @@ body {
     border-radius: 0.85rem;
   }
 
-  :where(button, a, label[class*="cursor-pointer"]) {
+  :where(button, a, label[class*="cursor-pointer"], [role="slider"]) {
     transition:
-      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
       background-color 180ms ease,
       border-color 180ms ease,
       color 160ms ease,
-      box-shadow 200ms ease,
+      box-shadow 220ms ease,
       opacity 160ms ease;
   }
 
+  :where(button, a, input, select, textarea):focus-visible {
+    outline: 2px solid rgba(34, 211, 238, 0.78);
+    outline-offset: 2px;
+  }
+
   :where(button:not(:disabled)):active {
-    transform: scale(0.975);
+    transform: scale(0.97);
   }
 
   @media (max-width: 1023px) {
@@ -211,12 +216,53 @@ body {
   }
 }
 
+@keyframes zfFloatOrb {
+  0%,
+  100% {
+    transform: translate(-50%, 0px) scale(1);
+  }
+  50% {
+    transform: translate(-50%, 14px) scale(1.04);
+  }
+}
+
+@keyframes zfFloatSoft {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes zfPulseDot {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.65);
+  }
+  50% {
+    opacity: 0.75;
+    box-shadow: 0 0 0 5px rgba(34, 211, 238, 0);
+  }
+}
+
+@keyframes zfSkeletonSweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
 .animate-zf-fade-up {
-  animation: zfFadeUp 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zfFadeUp 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-zf-scale-in {
-  animation: zfScaleIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zfScaleIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-zf-backdrop {
@@ -224,11 +270,54 @@ body {
 }
 
 .animate-zf-drawer {
-  animation: zfDrawer 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zfDrawer 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-zf-card {
-  animation: zfCardIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: zfCardIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-zf-orb {
+  animation: zfFloatOrb 9s ease-in-out infinite;
+}
+
+.animate-zf-float {
+  animation: zfFloatSoft 3.6s ease-in-out infinite;
+}
+
+.animate-zf-pulse-dot {
+  animation: zfPulseDot 2s ease-in-out infinite;
+}
+
+/* Subtle dark engineering dot matrix with radial vignette */
+.zf-grid-bg {
+  background-image: radial-gradient(rgba(34, 211, 238, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, #000000 35%, transparent 100%);
+}
+
+/* Elevated interactive card hover */
+.zf-card-lift {
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease,
+    background-color 220ms ease,
+    box-shadow 260ms ease;
+}
+
+.zf-card-lift:hover {
+  transform: translateY(-2px);
+}
+
+.zf-skeleton-bar {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.04) 25%,
+    rgba(34, 211, 238, 0.14) 50%,
+    rgba(255, 255, 255, 0.04) 75%
+  );
+  background-size: 200% 100%;
+  animation: zfSkeletonSweep 1.5s ease-in-out infinite;
 }
 
 .zf-progress-shimmer {
@@ -253,8 +342,15 @@ body {
   .animate-zf-backdrop,
   .animate-zf-drawer,
   .animate-zf-card,
+  .animate-zf-orb,
+  .animate-zf-float,
+  .animate-zf-pulse-dot,
+  .zf-skeleton-bar,
   .zf-progress-shimmer {
     animation: none !important;
+  }
+  .zf-card-lift:hover {
+    transform: none !important;
   }
   * {
     transition-duration: 0.01ms !important;

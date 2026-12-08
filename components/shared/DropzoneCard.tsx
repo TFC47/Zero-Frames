@@ -106,20 +106,20 @@ export function DropzoneCard({
       <div className="space-y-2">
         <div
           {...getRootProps()}
-          className={`border border-dashed rounded-xl px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 transition-all cursor-pointer ${
+          className={`group border border-dashed rounded-xl px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 transition-all duration-200 cursor-pointer ${
             disabled
               ? "opacity-50 cursor-not-allowed border-white/10 bg-[#060606]"
               : isDragActive
-                ? "border-cyan-400 bg-cyan-400/10"
-                : "border-white/20 bg-[#060606] hover:border-cyan-400/60 hover:bg-white/[0.03]"
+                ? "border-cyan-400 bg-cyan-400/12 scale-[1.005] shadow-[0_0_24px_rgba(34,211,238,0.16)]"
+                : "border-white/20 bg-[#060606] hover:border-cyan-400/65 hover:bg-[#080d0f]"
           }`}
         >
           <input {...getInputProps()} />
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 shrink-0 rounded-lg bg-black border border-white/15 flex items-center justify-center">
+            <div className="w-8 h-8 shrink-0 rounded-lg bg-black border border-white/15 group-hover:border-cyan-400/50 flex items-center justify-center transition-all group-hover:scale-105">
               <Plus
-                className={`w-4 h-4 ${
-                  isDragActive ? "text-cyan-400" : "text-cyan-300"
+                className={`w-4 h-4 transition-transform duration-200 ${
+                  isDragActive ? "text-cyan-400 rotate-90" : "text-cyan-300 group-hover:rotate-90"
                 }`}
               />
             </div>
@@ -169,24 +169,65 @@ export function DropzoneCard({
     <div className="space-y-3">
       <div
         {...getRootProps()}
-        className={`group relative border-2 border-dashed rounded-2xl p-6 sm:p-10 lg:p-14 flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+        className={`group relative overflow-hidden border-2 border-dashed rounded-2xl p-6 sm:p-10 lg:p-14 flex flex-col items-center justify-center text-center transition-all duration-300 cursor-pointer ${
           disabled
             ? "opacity-50 cursor-not-allowed border-white/10 bg-[#060606]"
             : isDragActive
-              ? "border-cyan-400 bg-cyan-400/10 scale-[1.005]"
-              : "border-white/15 bg-[#060606] hover:border-cyan-400/60 hover:bg-[#090d0f]"
+              ? "border-cyan-400 bg-[#081216] scale-[1.01] shadow-[0_0_36px_rgba(34,211,238,0.2)]"
+              : "border-white/15 bg-[#060606] hover:border-cyan-400/65 hover:bg-[#080d0f] hover:shadow-[0_12px_36px_rgba(0,0,0,0.65)]"
         }`}
       >
         <input {...getInputProps()} />
+
+        {/* Subtle dot grid & animated architectural corner brackets */}
         <div
-          className={`w-16 h-16 rounded-2xl mb-4 flex items-center justify-center border transition-transform duration-200 group-hover:scale-105 ${
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 zf-grid-bg transition-opacity duration-300 ${
+            isDragActive ? "opacity-90" : "opacity-25 group-hover:opacity-60"
+          }`}
+        />
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 rounded-tl-md transition-all duration-300 ${
             isDragActive
-              ? "bg-cyan-400/15 border-cyan-400"
-              : "bg-black border-white/15 group-hover:border-cyan-400/60"
+              ? "border-cyan-300 w-5 h-5"
+              : "border-white/20 group-hover:border-cyan-400/80 group-hover:top-2.5 group-hover:left-2.5"
+          }`}
+        />
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 rounded-tr-md transition-all duration-300 ${
+            isDragActive
+              ? "border-cyan-300 w-5 h-5"
+              : "border-white/20 group-hover:border-cyan-400/80 group-hover:top-2.5 group-hover:right-2.5"
+          }`}
+        />
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 rounded-bl-md transition-all duration-300 ${
+            isDragActive
+              ? "border-cyan-300 w-5 h-5"
+              : "border-white/20 group-hover:border-cyan-400/80 group-hover:bottom-2.5 group-hover:left-2.5"
+          }`}
+        />
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 rounded-br-md transition-all duration-300 ${
+            isDragActive
+              ? "border-cyan-300 w-5 h-5"
+              : "border-white/20 group-hover:border-cyan-400/80 group-hover:bottom-2.5 group-hover:right-2.5"
+          }`}
+        />
+
+        <div
+          className={`relative w-16 h-16 rounded-2xl mb-4 flex items-center justify-center border transition-all duration-300 group-hover:scale-105 ${
+            isDragActive
+              ? "bg-cyan-400/20 border-cyan-400 shadow-[0_0_24px_rgba(34,211,238,0.28)]"
+              : "bg-black border-white/15 group-hover:border-cyan-400/65 group-hover:shadow-[0_0_20px_rgba(34,211,238,0.14)]"
           }`}
         >
           <UploadCloud
-            className={`w-8 h-8 transition-colors ${
+            className={`w-8 h-8 transition-colors animate-zf-float ${
               isDragActive
                 ? "text-cyan-300"
                 : "text-cyan-400 group-hover:text-cyan-300"
@@ -194,13 +235,13 @@ export function DropzoneCard({
           />
         </div>
 
-        <h3 className="text-lg sm:text-xl font-semibold text-white mb-1.5">
-          {title}
+        <h3 className="relative text-lg sm:text-xl font-semibold text-white mb-1.5">
+          {isDragActive ? "Release to Drop Into Local Queue" : title}
         </h3>
-        <p className="text-sm text-white/60 max-w-lg mb-4">{subtitle}</p>
+        <p className="relative text-sm text-white/60 max-w-lg mb-4">{subtitle}</p>
 
-        <div className="mb-5">
-          <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-transform group-hover:scale-[1.03] bg-cyan-400/15 border-cyan-400/45 text-cyan-300">
+        <div className="relative mb-5">
+          <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-all duration-200 group-hover:scale-[1.04] bg-cyan-400/15 border-cyan-400/45 text-cyan-300 group-hover:bg-cyan-400 group-hover:text-black">
             <UploadCloud className="w-4 h-4" />
             <span className="sm:hidden">Tap to Choose Files</span>
             <span className="hidden sm:inline">Click or Drop Files Here</span>
@@ -208,14 +249,14 @@ export function DropzoneCard({
         </div>
 
         {formatBadges.length > 0 && (
-          <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-xl">
+          <div className="relative flex flex-wrap items-center justify-center gap-1.5 max-w-xl">
             {formatBadges.map((fmt) => (
               <span
                 key={fmt}
-                className={`text-xs font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${
+                className={`text-xs font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border transition-colors ${
                   isDragActive
-                    ? "border-cyan-400/50 bg-cyan-400/15 text-cyan-200"
-                    : "bg-black border-white/15 text-white/75 group-hover:border-cyan-400/30 group-hover:text-cyan-200"
+                    ? "border-cyan-400/60 bg-cyan-400/15 text-cyan-200"
+                    : "bg-black border-white/15 text-white/75 group-hover:border-cyan-400/35 group-hover:text-cyan-200"
                 }`}
               >
                 {fmt}
@@ -224,7 +265,7 @@ export function DropzoneCard({
           </div>
         )}
 
-        <p className="mt-4 text-xs text-white/45 font-mono">
+        <p className="relative mt-4 text-xs text-white/45 font-mono">
           {multiple ? "Batch upload enabled" : "Single file workspace"} • Up to{" "}
           {formatBytes(maxSizeBytes, 0)} per file
         </p>

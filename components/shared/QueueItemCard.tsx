@@ -48,12 +48,14 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
       kind === "image" || kind === "gif" ? item.outputUrl || item.inputUrl : undefined;
     if (previewSrc) {
       return (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={previewSrc}
-          alt={item.file.name}
-          className="w-12 h-12 rounded-lg object-cover bg-checkerboard border border-white/15 shrink-0"
-        />
+        <div className="w-12 h-12 rounded-xl overflow-hidden bg-checkerboard border border-white/15 shrink-0">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={previewSrc}
+            alt={item.file.name}
+            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+          />
+        </div>
       );
     }
     const Icon =
@@ -65,14 +67,14 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
             ? FileText
             : FileImage;
     return (
-      <div className="w-12 h-12 rounded-lg bg-black border border-white/15 flex items-center justify-center shrink-0">
+      <div className="w-12 h-12 rounded-xl bg-black border border-white/15 group-hover:border-cyan-400/45 flex items-center justify-center shrink-0 transition-colors">
         <Icon className="w-5 h-5 text-cyan-400" />
       </div>
     );
   };
 
   return (
-    <div className="animate-zf-card bg-[#060606] border border-white/10 hover:border-cyan-400/35 rounded-xl p-3.5 transition-colors">
+    <div className="animate-zf-card zf-card-lift group bg-[#060606] border border-white/10 hover:border-cyan-400/40 hover:bg-[#080d0f] rounded-xl p-3.5 hover:shadow-[0_10px_28px_rgba(0,0,0,0.65)]">
       <div className="flex items-center gap-3.5 flex-wrap sm:flex-nowrap">
         {renderThumb()}
 
@@ -150,7 +152,10 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
 
           {item.status === "completed" && (
             <>
-              <CheckCircle2 className="w-4 h-4 text-cyan-400 mr-1 hidden sm:block" />
+              <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-cyan-400/10 border border-cyan-400/35 text-cyan-300 mr-1">
+                <CheckCircle2 className="w-3 h-3" />
+                Ready
+              </span>
               {onInspect && item.outputUrl && (
                 <button
                   onClick={() => onInspect(item)}
@@ -203,7 +208,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
       {item.status === "processing" && (
         <div className="mt-3 h-2 w-full bg-black border border-white/10 rounded-full overflow-hidden">
           <div
-            className="h-full zf-progress-shimmer transition-all duration-300 rounded-full"
+            className="h-full zf-progress-shimmer transition-all duration-300 rounded-full shadow-[0_0_12px_rgba(34,211,238,0.45)]"
             style={{ width: `${Math.max(4, Math.min(100, item.progress))}%` }}
           />
         </div>

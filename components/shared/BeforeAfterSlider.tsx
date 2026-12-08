@@ -74,7 +74,7 @@ export function BeforeAfterSlider({
         setDragging(true);
         if (e.touches[0]) updateFromClientX(e.touches[0].clientX);
       }}
-      className="relative select-none touch-none rounded-xl overflow-hidden border border-white/15 bg-checkerboard cursor-ew-resize focus:outline-none focus:ring-2 focus:ring-cyan-400/60"
+      className="group relative select-none touch-none rounded-xl overflow-hidden border border-white/15 hover:border-cyan-400/45 bg-checkerboard cursor-ew-resize focus:outline-none focus:ring-2 focus:ring-cyan-400/60 transition-colors"
       style={afterBackdropStyle}
     >
       {/* After (full base layer) */}
@@ -102,12 +102,27 @@ export function BeforeAfterSlider({
 
       {/* Divider Line & Handle */}
       <div
-        className="absolute inset-y-0 w-0.5 bg-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.8)] pointer-events-none"
+        className="absolute inset-y-0 w-0.5 bg-cyan-300 shadow-[0_0_14px_rgba(34,211,238,0.85)] pointer-events-none"
         style={{ left: `${position}%` }}
       >
-        <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black border-2 border-cyan-400 text-cyan-300 flex items-center justify-center shadow-xl">
+        <div
+          className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black border-2 border-cyan-400 text-cyan-300 flex items-center justify-center transition-transform duration-150 ${
+            dragging
+              ? "scale-110 shadow-[0_0_24px_rgba(34,211,238,0.95)]"
+              : "group-hover:scale-105 shadow-xl"
+          }`}
+        >
           <MoveHorizontal className="w-4 h-4" />
         </div>
+      </div>
+
+      {/* Live Split Percentage Readout */}
+      <div
+        className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-black/90 border border-white/20 text-[11px] font-mono text-white/85 pointer-events-none transition-opacity duration-200 ${
+          dragging ? "opacity-100 border-cyan-400/60 text-cyan-300" : "opacity-0 group-hover:opacity-100"
+        }`}
+      >
+        {Math.round(position)}% Split · Drag or ←/→
       </div>
 
       {/* Badges */}

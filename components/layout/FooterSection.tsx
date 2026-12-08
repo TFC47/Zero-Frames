@@ -2,8 +2,9 @@
 
 import React from "react";
 import Link from "next/link";
-import { ArrowUpRight, Code2, Github, Globe, Layers } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Code2, Github, Globe, Layers } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
+import { RevealOnScroll } from "@/components/shared/RevealOnScroll";
 
 export interface FooterSectionProps {
   tools: ToolNavMeta[];
@@ -15,8 +16,12 @@ export function FooterSection({
   onSelectToolAndScroll,
 }: FooterSectionProps) {
   return (
-    <footer className="border-t border-white/10 bg-black text-white">
-      <div className="max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 py-12 space-y-10">
+    <footer className="relative border-t border-white/10 bg-black text-white overflow-hidden">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-12 top-0 h-px bg-gradient-to-r from-transparent via-cyan-400/40 to-transparent"
+      />
+      <RevealOnScroll className="max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 py-12 space-y-10">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-8">
           {/* Brand & Open-Source Statement */}
           <div className="lg:col-span-4 space-y-4">
@@ -171,11 +176,21 @@ export function FooterSection({
               Nxt Apex
             </a>
           </p>
-          <p className="font-mono text-white/45">
-            Pure Black, Cyan &amp; White • Local WASM / WebGPU Pipeline
-          </p>
+          <div className="flex items-center gap-4">
+            <p className="font-mono text-white/45">
+              Pure Black, Cyan &amp; White • Local WASM / WebGPU Pipeline
+            </p>
+            <button
+              type="button"
+              onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+              className="min-h-0 px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 text-white/75 hover:border-cyan-400/50 hover:text-cyan-300 inline-flex items-center gap-1 font-mono"
+            >
+              <ArrowUp className="w-3 h-3" />
+              Top
+            </button>
+          </div>
         </div>
-      </div>
+      </RevealOnScroll>
     </footer>
   );
 }

@@ -28,14 +28,20 @@ import {
 import { solveTargetByteBudget } from "@/lib/image/targetSizeSolver";
 import {
   upscaleImageFileClient,
+  type UpscaleEngineMode,
   type UpscaleFactor,
 } from "@/lib/image/upscalerClient";
 import {
   isFolderBatchSupported,
-  pickInputFolderFiles,
+  pickInputFolderFilesUniversal,
   pickOutputFolder,
   writeBlobToFolder,
 } from "@/lib/storage/folderBatch";
+import { isStaticOnlyMode } from "@/lib/runtime/staticMode";
+import {
+  getAdaptiveDeviceProfile,
+  probeBatteryEcoState,
+} from "@/lib/runtime/deviceProfile";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { QueueItemCard } from "@/components/shared/QueueItemCard";
 import { BeforeAfterSlider } from "@/components/shared/BeforeAfterSlider";
@@ -106,6 +112,8 @@ export function ImageConverterModule() {
   const [targetBudgetEnabled, setTargetBudgetEnabled] = useState<boolean>(false);
   const [targetBudgetKb, setTargetBudgetKb] = useState<number>(250);
   const [upscaleFactor, setUpscaleFactor] = useState<UpscaleFactor>(2);
+  const [upscaleEngine, setUpscaleEngine] =
+    useState<UpscaleEngineMode>("fast");
   const [upscaleFormat, setUpscaleFormat] =
     useState<ClientTargetImageFormat>("png");
   const [upscaleSharpen, setUpscaleSharpen] = useState<number>(48);
@@ -164,7 +172,7 @@ export function ImageConverterModule() {
         });
       }
 
-      if (file.size <= SERVER_UPLOAD_SAFE_BYTES) {
+      if (!isStaticOnlyMode() && file.size <= SERVER_UPLOAD_SAFE_BYTES) {
         try {
           const fd = new FormData();
           fd.append("file", file);
@@ -347,14 +355,22 @@ export function ImageConverterModule() {
 
         if (imageMode === "upscale") {
           setItems((prev) =>
-            prev.map((it) => (it.id === item.id ? { ...it, progress: 55 } : it))
+            prev.map((it) => (it.id === item.id ? { ...it, progress: 25 } : it))
           );
           const upRes = await upscaleImageFileClient(item.file, {
             factor: upscaleFactor,
+            mode: upscaleEngine,
             sharpenAmount: upscaleSharpen / 100,
             denoiseStrength: upscaleDenoise / 100,
             targetFormat: upscaleFormat,
             quality: quality / 100,
+            onProgress: (pct) => {
+              setItems((prev) =>
+                prev.map((it) =>
+                  it.id === item.id ? { ...it, progress: Math.max(25, pct) } : it
+                )
+              );
+            },
           });
           outBlob = upRes.blob;
           outWidth = upRes.width;
@@ -383,7 +399,7 @@ export function ImageConverterModule() {
               const effResizeMode: ResizeMode =
                 effScale !== undefined ? "percent" : resizeMode;
 
-              if (targetFormat === "avif" || targetFormat === "tiff") {
+              if (!isStaticOnlyMode() && (targetFormat === "avif" || targetFormat === "tiff")) {
                 const fd = new FormData();
                 fd.append("file", item.file);
                 fd.append("targetFormat", targetFormat);
@@ -436,7 +452,7 @@ export function ImageConverterModule() {
               : createUrl(solved.artifact.previewBlob);
           extraStatusText = `${solved.metBudget ? "Fit" : "Min"} ${formatBytes(solved.bytes)} · Q${Math.round(solved.qualityUsed * 100)}%`;
         } else {
-          if (item.file.size <= SERVER_UPLOAD_SAFE_BYTES) {
+          if (!isStaticOnlyMode() && item.file.size <= SERVER_UPLOAD_SAFE_BYTES) {
             try {
               const fd = new FormData();
               fd.append("file", item.file);
@@ -607,6 +623,7 @@ export function ImageConverterModule() {
       targetBudgetKb,
       targetFormat,
       upscaleDenoise,
+      upscaleEngine,
       upscaleFactor,
       upscaleFormat,
       upscaleSharpen,
@@ -614,12 +631,22 @@ export function ImageConverterModule() {
     ]
   );
 
+  React.useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", {
+        detail: { tool: "image-converter", dirty: items.length > 0 },
+      })
+    );
+  }, [items.length]);
+
   const handleConvertAll = async () => {
     const toProcess = items.filter((it) => it.status !== "processing");
     if (toProcess.length === 0) return;
     batchCancelledRef.current = false;
     setIsBatchRunning(true);
-    const concurrency = 3;
+    const profile = getAdaptiveDeviceProfile();
+    const battery = await probeBatteryEcoState();
+    const concurrency = battery.lowBattery ? 1 : profile.batchConcurrency;
     let index = 0;
     const workers = Array.from(
       { length: Math.min(concurrency, toProcess.length) },
@@ -751,6 +778,33 @@ export function ImageConverterModule() {
                       }`}
                     >
                       {f}× Resolution
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-white/65">
+                  Super-Resolution Engine
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { id: "fast", label: "Fast Lanczos" },
+                      { id: "detail-tiled", label: "Tiled Detail (256px)" },
+                    ] as const
+                  ).map((eng) => (
+                    <button
+                      key={eng.id}
+                      type="button"
+                      onClick={() => setUpscaleEngine(eng.id)}
+                      className={`py-2 px-2 rounded-xl text-xs font-mono font-semibold border transition-all ${
+                        upscaleEngine === eng.id
+                          ? "bg-cyan-400/20 border-cyan-400 text-cyan-300"
+                          : "bg-black border-white/15 text-white/65 hover:text-white"
+                      }`}
+                    >
+                      {eng.label}
                     </button>
                   ))}
                 </div>
@@ -1159,46 +1213,46 @@ export function ImageConverterModule() {
             ]}
           />
 
-          {/* Direct Folder-to-Folder Batch Bar (#5) */}
-          {folderSupported && (
-            <div className="bg-[#060606] border border-white/10 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const picked = await pickInputFolderFiles({
-                        allowedExtensions: [
-                          "jpg",
-                          "jpeg",
-                          "png",
-                          "webp",
-                          "avif",
-                          "bmp",
-                          "tif",
-                          "tiff",
-                          "ico",
-                          "heic",
-                          "heif",
-                        ],
-                      });
-                      if (picked && picked.files.length > 0) {
-                        handleFilesAccepted(picked.files);
-                        setFolderStatusMsg(
-                          `Loaded ${picked.files.length} images from "${picked.directoryName}"`
-                        );
-                      }
-                    } catch (err) {
+          {/* Direct / Universal Folder-to-Folder Batch Bar (#5 + Remedy #4) */}
+          <div className="bg-[#060606] border border-white/10 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const picked = await pickInputFolderFilesUniversal({
+                      allowedExtensions: [
+                        "jpg",
+                        "jpeg",
+                        "png",
+                        "webp",
+                        "avif",
+                        "bmp",
+                        "tif",
+                        "tiff",
+                        "ico",
+                        "heic",
+                        "heif",
+                      ],
+                    });
+                    if (picked && picked.files.length > 0) {
+                      handleFilesAccepted(picked.files);
                       setFolderStatusMsg(
-                        err instanceof Error ? err.message : "Folder pick cancelled"
+                        `Loaded ${picked.files.length} images from "${picked.directoryName}"`
                       );
                     }
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-white/15 bg-black text-white/80 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FolderInput className="w-3.5 h-3.5 text-cyan-400" />
-                  Input Folder
-                </button>
+                  } catch (err) {
+                    setFolderStatusMsg(
+                      err instanceof Error ? err.message : "Folder pick cancelled"
+                    );
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg border border-white/15 bg-black text-white/80 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-cyan-400" />
+                Input Folder
+              </button>
+              {folderSupported ? (
                 <button
                   type="button"
                   onClick={async () => {
@@ -1219,12 +1273,16 @@ export function ImageConverterModule() {
                   <FolderOutput className="w-3.5 h-3.5 text-cyan-400" />
                   {outputDirHandle ? `Out: ${outputDirHandle.name}` : "Output Folder"}
                 </button>
-              </div>
-              {folderStatusMsg && (
-                <span className="text-white/60 font-mono">{folderStatusMsg}</span>
+              ) : (
+                <span className="text-[11px] font-mono text-white/50">
+                  Batch outputs bundle via Export All (.zip)
+                </span>
               )}
             </div>
-          )}
+            {folderStatusMsg && (
+              <span className="text-white/60 font-mono">{folderStatusMsg}</span>
+            )}
+          </div>
 
           {/* Batch Telemetry & ZIP Bar */}
           {items.length > 0 && (

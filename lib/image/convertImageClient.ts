@@ -3,13 +3,16 @@
 import {
   decodeBmpToRgba,
   decodeIcoLargestFrame,
+  decodeTiffToRgba,
   encodePngFramesToIco,
   encodeRgbaToBmp,
   encodeRgbaToTiff,
   isBmpBuffer,
   isHeicBuffer,
   isIcoBuffer,
+  isTiffBuffer,
 } from "@/lib/image/bmpIcoCodec";
+import { isStaticOnlyMode } from "@/lib/runtime/staticMode";
 import { getFileExtension } from "@/lib/utils/formatters";
 
 export type ClientTargetImageFormat =
@@ -153,6 +156,14 @@ export async function decodeImageFileClient(file: File): Promise<{
       );
     } else {
       canvas = rgbaToCanvas(frame.image.data, frame.image.width, frame.image.height);
+    }
+  } else if (isTiffBuffer(headerSlice) || ext === "tif" || ext === "tiff") {
+    try {
+      canvas = await decodeBlobToCanvas(file);
+    } catch {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const decoded = await decodeTiffToRgba(bytes);
+      canvas = rgbaToCanvas(decoded.rgba, decoded.width, decoded.height);
     }
   } else if (isHeicBuffer(headerSlice, file.name)) {
     try {
@@ -362,7 +373,7 @@ export async function convertImageFileClient(
     const relayBlob =
       (await canvasToBlob(outCanvas, "image/webp", 0.92)) ||
       (await canvasToBlob(outCanvas, "image/png"));
-    if (relayBlob && relayBlob.size <= 3.6 * 1024 * 1024) {
+    if (!isStaticOnlyMode() && relayBlob && relayBlob.size <= 3.6 * 1024 * 1024) {
       const fd = new FormData();
       fd.append("file", new File([relayBlob], "relay.webp", { type: relayBlob.type }));
       fd.append("targetFormat", "avif");
@@ -381,12 +392,16 @@ export async function convertImageFileClient(
         };
       }
     }
-    throw new Error("AVIF encoding is unavailable on this browser without server connectivity");
+    throw new Error(
+      isStaticOnlyMode()
+        ? "AVIF encoding requires Chrome/Edge/Firefox with native Canvas AVIF export in static-only builds"
+        : "AVIF encoding is unavailable on this browser without server connectivity"
+    );
   }
 
   // TIFF: compact relay for server compression if small enough, otherwise Baseline RGBA TIFF locally
   const relayTiff = await canvasToBlob(outCanvas, "image/png");
-  if (relayTiff && relayTiff.size <= 3.6 * 1024 * 1024) {
+  if (!isStaticOnlyMode() && relayTiff && relayTiff.size <= 3.6 * 1024 * 1024) {
     try {
       const fd = new FormData();
       fd.append("file", new File([relayTiff], "relay.png", { type: "image/png" }));

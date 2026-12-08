@@ -14,6 +14,7 @@
 # next.js
 /.next/
 /out/
+/.zf-api-stash/
 
 # production
 /build

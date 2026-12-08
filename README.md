@@ -1,6 +1,6 @@
 # Zero-Frames — Open-Source Media & Document Toolkit
 
-**Zero-Frames** is a free, open-source media and document toolkit built with **Next.js 16**, **React 19**, **TypeScript**, and **Tailwind CSS v4**, affiliated with **[Nxt Apex](https://nxt-apex.vercel.app)**. Designed around a strict **Black, Cyan, and White** open-source interface, it unifies **9 local-first workflows** (plus an installable Offline PWA & Web Share Target) in a spacious full-width workspace with batch queues, live progress, instant cancellation, and automatic memory cleanup.
+**Zero-Frames** is a free, open-source media and document toolkit built with **Next.js 16**, **React 19**, **TypeScript**, and **Tailwind CSS v4**, affiliated with **[Nxt Apex](https://nxt-apex.vercel.app)**. Designed around a strict **Black, Cyan, and White** open-source interface, it unifies **10 local-first workflows**, **36 programmatic SEO landing pages**, an **embeddable iframe widget (`/embed`)**, a **Docker self-host stack**, a **pure static export mode (`npm run build:static`)**, and an **installable Offline PWA & Web Share Target**.
 
 ---
 
@@ -18,7 +18,8 @@
 | **AI Background Remover** | `@imgly/background-removal` (`ISNet`) + Guided Alpha Matting | **100% Client-Side WebGPU / WASM** | Single-shot touch-up brush + **Batch AI Cutout Queue** with **E-Commerce Framing (`1:1`, `4:5`, `16:9`, Auto-Center, Contact Shadow)**. |
 | **Local OCR & Searchable PDF** | `tesseract.js` (`v7` WASM) + `pdf-lib` + `pdf.js` | **100% Client-Side Browser** | Extracts text from scanned PDFs & screenshots in 10 languages and builds **Searchable PDFs** with invisible copyable text overlays. |
 | **SVG Optimizer & Icon Bundle** | Pure TypeScript SVG Minifier + Canvas + ICO Encoder | **100% Client-Side Browser** | Cleans SVG markup and bundles `favicon.ico` (16/32/48), Apple Touch, PWA PNGs, `site.webmanifest`, and `head-tags.html` in a `.zip`. |
-| **Chained Pipelines (Recipes)** | In-browser Multi-Step Pipeline Engine | **100% Client-Side Browser** | Chains Resize, KB Budget, Upscale, AI BG Remove, SVG Optimize, and PDF Steps into reusable `localStorage` recipes. |
+| **Chained Pipelines & Validator** | In-browser Recipe Engine + Pre-Flight Rulebooks | **100% Client-Side Browser** | Chains Resize, KB Budget, Upscale, AI BG Remove, SVG Optimize, and PDF Steps, shares stateless URL tokens, and validates Visa/Gov/Tender specs. |
+| **Launch Kit & Device Mockups** | Offscreen Canvas + Optional ISNet AI Cutout | **100% Client-Side Browser** | Exports 6 multi-platform Store/Ad assets simultaneously and frames `Ctrl+V` screenshots inside macOS/Browser/Phone mockups. |
 
 > **Deployment Note:** Because `/api/image/convert` uses `sharp` and `heic-convert` (`runtime = "nodejs"`), deploy to a Node.js-capable host (Vercel, Railway, Render, Fly.io, Docker, or a VPS) rather than static-only hosting (`output: "export"`). On platforms without a system `ffmpeg` binary, Audio/Video and GIF tools remain fully functional via the built-in browser WASM worker.
 

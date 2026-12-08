@@ -9,7 +9,16 @@ import {
   PDFDropdown,
   PDFRadioGroup,
   PDFOptionList,
+  PDFName,
+  PDFRawStream,
+  PDFNumber,
+  type PDFFont,
 } from "pdf-lib";
+import {
+  containsNonWinAnsi,
+  embedUnicodeFontInDoc,
+  selectUnicodeFontFilename,
+} from "./unicodeFontLoader";
 
 export type PdfFontFamily = "helvetica" | "times" | "courier";
 
@@ -338,13 +347,33 @@ export async function buildEditedPdf(
           });
         }
       } else if (ann.kind === "text") {
-        const safeText = sanitizeWinAnsiText(ann.text, fontCache.get(`${ann.fontFamily}_${ann.bold ? "b" : "r"}`) ?? (await getFont(ann.fontFamily, ann.bold)));
-        if (!safeText.trim()) continue;
-        const font = await getFont(ann.fontFamily, ann.bold);
+        let font: PDFFont = await getFont(ann.fontFamily, ann.bold);
+        let textToDraw: string;
+        if (containsNonWinAnsi(ann.text)) {
+          const uFontKey = `unicode_${selectUnicodeFontFilename(ann.text)}`;
+          let uFont = fontCache.get(uFontKey);
+          if (!uFont) {
+            const embeddedUnicode = await embedUnicodeFontInDoc(outDoc, ann.text);
+            if (embeddedUnicode) {
+              fontCache.set(uFontKey, embeddedUnicode);
+              uFont = embeddedUnicode;
+            }
+          }
+          if (uFont) {
+            font = uFont;
+            textToDraw = ann.text;
+          } else {
+            textToDraw = sanitizeWinAnsiText(ann.text, font);
+          }
+        } else {
+          textToDraw = sanitizeWinAnsiText(ann.text, font);
+        }
+
+        if (!textToDraw.trim()) continue;
         const c = hexToRgbNormalized(ann.color || "#111827");
         const size = Math.max(6, ann.fontSize);
         const x = ann.nx * pageW;
-        const lines = safeText.split(/\r?\n/);
+        const lines = textToDraw.split(/\r?\n/);
         lines.forEach((line, lineIdx) => {
           const y = pageH - ann.ny * pageH - size * (lineIdx + 0.92);
           targetPage.drawText(line, {
@@ -626,6 +655,15 @@ export async function fillPdfFormFields(
   const form = doc.getForm();
   const helveticaFont = await doc.embedFont(StandardFonts.Helvetica);
 
+  // Lazy Unicode font if any text value uses Tamil/Hindi/Arabic/CJK/etc.
+  const combinedFormText = Object.values(values)
+    .filter((v): v is string => typeof v === "string")
+    .join(" ");
+  const unicodeFont = containsNonWinAnsi(combinedFormText)
+    ? await embedUnicodeFontInDoc(doc, combinedFormText)
+    : null;
+  const activeAppearanceFont = unicodeFont ?? helveticaFont;
+
   for (const field of form.getFields()) {
     const name = field.getName();
     if (!(name in values) || field.isReadOnly()) continue;
@@ -633,7 +671,9 @@ export async function fillPdfFormFields(
 
     try {
       if (field instanceof PDFTextField) {
-        field.setText(sanitizeWinAnsiText(String(nextVal ?? ""), helveticaFont));
+        const rawStr = String(nextVal ?? "");
+        const canDrawRaw = unicodeFont !== null || !containsNonWinAnsi(rawStr);
+        field.setText(canDrawRaw ? rawStr : sanitizeWinAnsiText(rawStr, helveticaFont));
       } else if (field instanceof PDFCheckBox) {
         if (Boolean(nextVal)) {
           field.check();
@@ -666,7 +706,7 @@ export async function fillPdfFormFields(
   }
 
   try {
-    form.updateFieldAppearances(helveticaFont);
+    form.updateFieldAppearances(activeAppearanceFont);
   } catch {
     // Some PDFs use custom font dictionaries that already render appearances
   }
@@ -702,7 +742,14 @@ export async function buildSearchablePdfFromOcr(
   }
 
   const doc = await PDFDocument.create();
-  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const helveticaFont = await doc.embedFont(StandardFonts.Helvetica);
+  const allOcrText = pages
+    .flatMap((p) => p.words.map((w) => w.text))
+    .join(" ");
+  const unicodeFont = containsNonWinAnsi(allOcrText)
+    ? await embedUnicodeFontInDoc(doc, allOcrText)
+    : null;
+  const font = unicodeFont ?? helveticaFont;
 
   for (const pageInput of pages) {
     const embedded =
@@ -726,7 +773,9 @@ export async function buildSearchablePdfFromOcr(
     });
 
     for (const word of pageInput.words) {
-      const clean = sanitizeWinAnsiText(word.text, font).trim();
+      const clean = unicodeFont
+        ? word.text.trim()
+        : sanitizeWinAnsiText(word.text, helveticaFont).trim();
       if (!clean) continue;
       const boxH = Math.max(4, (word.bbox.y1 - word.bbox.y0) * scaleToPt);
       const fontSize = Math.max(4, Math.min(72, boxH * 0.85));
@@ -749,4 +798,52 @@ export async function buildSearchablePdfFromOcr(
   doc.setProducer("Zero Frames");
   doc.setSubject("OCR Searchable PDF");
   return doc.save({ useObjectStreams: true });
+}
+
+/**
+ * Vector-Preserving PDF Image-Stream Compression (Remedy #5):
+ * Enumerates indirect objects for embedded DCTDecode (JPEG) image streams and
+ * recompresses ONLY those embedded raster streams while keeping all vector text,
+ * fonts, vector paths, and hyperlinks 100% lossless and selectable.
+ */
+export async function compressPdfEmbeddedImagesOnly(
+  pdfBytes: Uint8Array,
+  reencodeJpeg: (
+    jpegBytes: Uint8Array,
+    width: number,
+    height: number
+  ) => Promise<{ bytes: Uint8Array; width: number; height: number } | null>
+): Promise<{ bytes: Uint8Array; replacedImages: number }> {
+  const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  let replacedImages = 0;
+
+  for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream)) continue;
+    const dict = obj.dict;
+    if (dict.get(PDFName.of("Subtype")) !== PDFName.of("Image")) continue;
+    if (dict.get(PDFName.of("Filter")) !== PDFName.of("DCTDecode")) continue;
+    if (dict.has(PDFName.of("SMask"))) continue;
+
+    const widthObj = dict.get(PDFName.of("Width"));
+    const heightObj = dict.get(PDFName.of("Height"));
+    const w = widthObj instanceof PDFNumber ? widthObj.asNumber() : 0;
+    const h = heightObj instanceof PDFNumber ? heightObj.asNumber() : 0;
+
+    const origContents = obj.contents;
+    if (origContents.byteLength < 4096) continue;
+
+    const next = await reencodeJpeg(origContents, w, h);
+    if (!next || next.bytes.byteLength >= origContents.byteLength) continue;
+
+    const nextDict = dict.clone(doc.context);
+    nextDict.set(PDFName.of("Width"), doc.context.obj(next.width));
+    nextDict.set(PDFName.of("Height"), doc.context.obj(next.height));
+    nextDict.set(PDFName.of("Length"), doc.context.obj(next.bytes.byteLength));
+    doc.context.assign(ref, PDFRawStream.of(nextDict, next.bytes));
+    replacedImages += 1;
+  }
+
+  doc.setProducer("Zero Frames");
+  const saved = await doc.save({ useObjectStreams: true });
+  return { bytes: saved, replacedImages };
 }

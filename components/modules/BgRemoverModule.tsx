@@ -34,6 +34,7 @@ import { BeforeAfterSlider } from "@/components/shared/BeforeAfterSlider";
 import { useObjectUrls } from "@/lib/memory/objectUrlManager";
 import type { QueueItem } from "@/types/studio";
 import { createBatchZip } from "@/lib/zip/batchZip";
+import { getAdaptiveDeviceProfile } from "@/lib/runtime/deviceProfile";
 import {
   formatBytes,
   getFileExtension,
@@ -359,7 +360,9 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
 
   // AI & Edge Matting settings
-  const [modelChoice, setModelChoice] = useState<AiModelChoice>("isnet_fp16");
+  const [modelChoice, setModelChoice] = useState<AiModelChoice>(() =>
+    getAdaptiveDeviceProfile().preferCompactModels ? "isnet_quint8" : "isnet_fp16"
+  );
   const [guidedRadius, setGuidedRadius] = useState<number>(4);
   const [featherRadius, setFeatherRadius] = useState<number>(1);
   const [edgeShift, setEdgeShift] = useState<number>(0);
@@ -758,6 +761,13 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
     setLastExportSize(null);
     runAiSegmentation(file, modelChoice);
   };
+
+  useEffect(() => {
+    const dirty = Boolean(sourceFile || batchItems.length > 0);
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", { detail: { tool: "bg-remover", dirty } })
+    );
+  }, [batchItems.length, sourceFile]);
 
   const handleApplyMattingSliders = () => {
     const orig = origRgbaRef.current;

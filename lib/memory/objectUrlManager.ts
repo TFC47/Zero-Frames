@@ -81,10 +81,21 @@ export function useObjectUrls() {
   }, []);
 
   useEffect(() => {
+    const onSweep = () => {
+      registryRef.current?.revokeAll();
+    };
+    window.addEventListener("zf:free-idle-memory", onSweep);
     return () => {
+      window.removeEventListener("zf:free-idle-memory", onSweep);
       registryRef.current?.revokeAll();
     };
   }, []);
 
   return { createUrl, trackUrl, revokeUrl, revokeAll };
+}
+
+export function dispatchIdleMemorySweep(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("zf:free-idle-memory"));
+  }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   Workflow,
   Play,
@@ -13,6 +13,11 @@ import {
   Download,
   Loader2,
   CheckCircle2,
+  Share2,
+  Check,
+  ShieldCheck,
+  AlertCircle,
+  Wrench,
 } from "lucide-react";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import {
@@ -23,6 +28,16 @@ import {
   type PipelineRecipe,
   type PipelineStep,
 } from "@/lib/pipeline/pipelineEngine";
+import {
+  decodeRecipeShareToken,
+  encodeRecipeShareToken,
+} from "@/lib/pipeline/recipeShareCodec";
+import {
+  auditFileAgainstRulebook,
+  autoFixFileForRulebook,
+  PORTAL_RULEBOOKS,
+  type PreflightAuditReport,
+} from "@/lib/pipeline/preflightValidator";
 import type { ClientTargetImageFormat } from "@/lib/image/convertImageClient";
 import { createBatchZip } from "@/lib/zip/batchZip";
 import { formatBytes, triggerDownload, uid } from "@/lib/utils/formatters";
@@ -79,12 +94,114 @@ export function PipelineModule() {
   const [newStepType, setNewStepType] =
     useState<PipelineStep["type"]>("image-convert");
 
+  const [pipelineTab, setPipelineTab] = useState<"recipes" | "preflight">(
+    "recipes"
+  );
   const [inputFiles, setInputFiles] = useState<File[]>([]);
   const [isRunning, setIsRunning] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
   const [stageText, setStageText] = useState("");
   const [outputs, setOutputs] = useState<PipelineOutputArtifact[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedShare, setCopiedShare] = useState(false);
+
+  // Portal Pre-Flight Validator state (#9)
+  const [selectedRulebookId, setSelectedRulebookId] = useState<string>(
+    PORTAL_RULEBOOKS[0].id
+  );
+  const [auditReports, setAuditReports] = useState<PreflightAuditReport[]>([]);
+  const [fixedFiles, setFixedFiles] = useState<File[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("recipe");
+    if (token) {
+      (async () => {
+        const decoded = decodeRecipeShareToken(token);
+        if (decoded && active) {
+          setSelectedRecipeId(decoded.id);
+          setDraftName(decoded.name);
+          setSteps(decoded.steps);
+        }
+      })();
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const dirty =
+      inputFiles.length > 0 ||
+      outputs.length > 0 ||
+      auditReports.length > 0 ||
+      fixedFiles.length > 0;
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", { detail: { tool: "pipelines", dirty } })
+    );
+  }, [auditReports.length, fixedFiles.length, inputFiles.length, outputs.length]);
+
+  const handleCopyShareLink = async () => {
+    const token = encodeRecipeShareToken({
+      id: selectedRecipeId,
+      name: draftName || "Team Recipe",
+      description: steps.map(describePipelineStep).join(" -> "),
+      steps,
+    });
+    const shareUrl = `${window.location.origin}/?tool=pipelines&recipe=${token}`;
+    await navigator.clipboard.writeText(shareUrl).catch(() => undefined);
+    setCopiedShare(true);
+    setTimeout(() => setCopiedShare(false), 1800);
+  };
+
+  const selectedRulebook =
+    PORTAL_RULEBOOKS.find((r) => r.id === selectedRulebookId) ??
+    PORTAL_RULEBOOKS[0];
+
+  const handleRunPreflightAudit = async (filesToAudit: File[]) => {
+    if (filesToAudit.length === 0) return;
+    setIsRunning(true);
+    setErrorMsg(null);
+    setFixedFiles([]);
+    try {
+      const reports = [];
+      for (const f of filesToAudit) {
+        reports.push(await auditFileAgainstRulebook(f, selectedRulebook));
+      }
+      setAuditReports(reports);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Pre-flight validation failed"
+      );
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  const handleAutoFixAllFailures = async () => {
+    const targets = auditReports;
+    if (targets.length === 0) return;
+    setIsRunning(true);
+    setErrorMsg(null);
+    try {
+      const repaired: File[] = [];
+      const reaudited: PreflightAuditReport[] = [];
+      for (const rep of targets) {
+        const nextFile = rep.passed
+          ? rep.file
+          : await autoFixFileForRulebook(rep.file, selectedRulebook);
+        repaired.push(nextFile);
+        reaudited.push(await auditFileAgainstRulebook(nextFile, selectedRulebook));
+      }
+      setFixedFiles(repaired);
+      setAuditReports(reaudited);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Auto-fix failed");
+    } finally {
+      setIsRunning(false);
+    }
+  };
 
   const handleSelectRecipe = (recipe: PipelineRecipe) => {
     setSelectedRecipeId(recipe.id);
@@ -186,17 +303,212 @@ export function PipelineModule() {
   };
 
   return (
+    <div className="space-y-5">
+      {/* Mode Switcher: Chained Recipes vs Portal Pre-Flight Validator (#7, #9) */}
+      <div className="bg-[#060606] border border-white/10 rounded-2xl p-2 flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          onClick={() => setPipelineTab("recipes")}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+            pipelineTab === "recipes"
+              ? "bg-cyan-400 text-black"
+              : "text-white/65 hover:text-white"
+          }`}
+        >
+          <Workflow className="w-4 h-4" />
+          Chained Pipeline Recipes
+        </button>
+        <button
+          type="button"
+          onClick={() => setPipelineTab("preflight")}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+            pipelineTab === "preflight"
+              ? "bg-cyan-400 text-black"
+              : "text-white/65 hover:text-white"
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4" />
+          Portal Pre-Flight Validator &amp; Auto-Fixer
+        </button>
+      </div>
+
+      {pipelineTab === "preflight" ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-cyan-400" />
+              Portal Rulebook Spec
+            </h2>
+
+            <div className="space-y-2">
+              {PORTAL_RULEBOOKS.map((rb) => (
+                <button
+                  key={rb.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedRulebookId(rb.id);
+                    setAuditReports([]);
+                    setFixedFiles([]);
+                  }}
+                  className={`w-full text-left p-3 rounded-xl border text-xs transition-all ${
+                    selectedRulebookId === rb.id
+                      ? "bg-[#080d0f] border-cyan-400 text-white"
+                      : "bg-black border-white/10 text-white/70 hover:border-cyan-400/40"
+                  }`}
+                >
+                  <p className="font-semibold">{rb.name}</p>
+                  <p className="text-[11px] text-white/50 mt-0.5 font-mono">
+                    Max {(rb.maxKb / 1024 >= 1 ? `${rb.maxKb / 1024} MB` : `${rb.maxKb} KB`)}
+                    {rb.exactWidth ? ` • ${rb.exactWidth}×${rb.exactHeight}` : ""}
+                    {rb.requireFlattenedPdf ? " • Flattened PDF" : ""}
+                  </p>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleAutoFixAllFailures}
+              disabled={auditReports.length === 0 || isRunning}
+              className="w-full py-3 px-4 rounded-xl text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
+            >
+              {isRunning ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Repairing Files...</span>
+                </>
+              ) : (
+                <>
+                  <Wrench className="w-4 h-4" />
+                  <span>Auto-Fix Failing Files &amp; Re-Verify</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="lg:col-span-8 space-y-4">
+            <DropzoneCard
+              onFilesAccepted={(files) => void handleRunPreflightAudit(files)}
+              multiple
+              compact={auditReports.length > 0}
+              accent="cyan"
+              accept={{
+                "image/jpeg": [".jpg", ".jpeg"],
+                "image/png": [".png"],
+                "image/webp": [".webp"],
+                "application/pdf": [".pdf"],
+              }}
+              title="Drop candidate photos or tender PDFs to audit"
+              subtitle="Instant Pass/Fail specification audit + 1-click Auto-Fixer for strict upload portals"
+              formatBadges={["JPG", "PNG", "WEBP", "PDF"]}
+            />
+
+            {auditReports.length > 0 && (
+              <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white">
+                    Audit Results: {auditReports.filter((r) => r.passed).length}/
+                    {auditReports.length} Compliant
+                  </span>
+                  {fixedFiles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const zip = await createBatchZip(
+                          fixedFiles.map((f) => ({ filename: f.name, data: f }))
+                        );
+                        triggerDownload(zip, "zero-frames-compliant-pack.zip");
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-black hover:bg-cyan-300 inline-flex items-center gap-1.5"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      Download Fixed ZIP
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2.5">
+                  {auditReports.map((rep, idx) => (
+                    <div
+                      key={`${rep.filename}-${idx}`}
+                      className="bg-black border border-white/15 rounded-xl p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-white truncate">
+                          {rep.filename}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono text-[11px] font-semibold inline-flex items-center gap-1 ${
+                            rep.passed
+                              ? "bg-cyan-400/20 border border-cyan-400/50 text-cyan-300"
+                              : "bg-white/10 border border-white/25 text-white"
+                          }`}
+                        >
+                          {rep.passed ? (
+                            <>
+                              <CheckCircle2 className="w-3 h-3" /> PASS
+                            </>
+                          ) : (
+                            <>
+                              <AlertCircle className="w-3 h-3" /> FAIL
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {rep.checks.map((c, cIdx) => (
+                          <div
+                            key={cIdx}
+                            className="bg-[#060606] border border-white/10 rounded-lg px-2.5 py-1.5"
+                          >
+                            <p
+                              className={`font-semibold ${
+                                c.passed ? "text-cyan-300" : "text-white"
+                              }`}
+                            >
+                              {c.passed ? "✓" : "✕"} {c.label}
+                            </p>
+                            <p className="text-[11px] font-mono text-white/55">
+                              {c.detail}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Left Recipe Picker & Step Composer */}
       <div className="lg:col-span-5 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
             <Workflow className="w-4 h-4 text-cyan-400" />
             Pipeline Recipes
           </h2>
-          <span className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 px-2 py-0.5 rounded">
-            Chained Steps
-          </span>
+          <button
+            type="button"
+            onClick={handleCopyShareLink}
+            disabled={steps.length === 0}
+            className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 hover:bg-cyan-400 hover:text-black transition-colors px-2.5 py-1 rounded-lg inline-flex items-center gap-1.5"
+          >
+            {copiedShare ? (
+              <>
+                <Check className="w-3 h-3" />
+                Copied Share URL
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3 h-3" />
+                Share Link
+              </>
+            )}
+          </button>
         </div>
 
         {/* Preset & Saved Recipes */}
@@ -568,6 +880,8 @@ export function PipelineModule() {
           </div>
         )}
       </div>
+    </div>
+      )}
     </div>
   );
 }

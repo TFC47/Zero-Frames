@@ -26,6 +26,7 @@ import {
   type GifDitherMode,
 } from "@/lib/ffmpeg/commandBuilder";
 import { getSharedWasmFfmpeg } from "@/lib/ffmpeg/wasmFfmpeg";
+import { isStaticOnlyMode } from "@/lib/runtime/staticMode";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { useObjectUrls } from "@/lib/memory/objectUrlManager";
 import {
@@ -99,6 +100,7 @@ export function GifStudioModule() {
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    if (isStaticOnlyMode()) return;
     fetch("/api/media/convert")
       .then((r) => r.json())
       .then((d) => {
@@ -108,6 +110,13 @@ export function GifStudioModule() {
       })
       .catch(() => setNativeAvailable(false));
   }, []);
+
+  useEffect(() => {
+    const dirty = Boolean(sourceFile || frames.length > 0 || outputBlob);
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", { detail: { tool: "gif-studio", dirty } })
+    );
+  }, [frames.length, outputBlob, sourceFile]);
 
   const clearOutput = useCallback(() => {
     if (outputUrl) revokeUrl(outputUrl);
@@ -244,7 +253,7 @@ export function GifStudioModule() {
 
         let blob: Blob;
         const totalBytes = frames.reduce((acc, f) => acc + f.file.size, 0);
-        if (useServer && totalBytes <= 3.8 * 1024 * 1024) {
+        if (!isStaticOnlyMode() && useServer && totalBytes <= 3.8 * 1024 * 1024) {
           ticker = setInterval(
             () => setProgress((p) => Math.min(92, p + 8)),
             300
@@ -360,7 +369,7 @@ export function GifStudioModule() {
       };
 
       let blob: Blob;
-      if (useServer && sourceFile.size <= 3.8 * 1024 * 1024) {
+      if (!isStaticOnlyMode() && useServer && sourceFile.size <= 3.8 * 1024 * 1024) {
         ticker = setInterval(() => setProgress((p) => Math.min(92, p + 8)), 300);
         try {
           const fd = new FormData();

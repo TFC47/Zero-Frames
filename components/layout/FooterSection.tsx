@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import { ArrowUpRight, Code2, Github, Globe, Layers } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
 
@@ -49,7 +50,7 @@ export function FooterSection({
             </a>
           </div>
 
-          {/* All 9 Tools */}
+          {/* All 10 Tools */}
           <div className="lg:col-span-3 space-y-3">
             <h3 className="text-xs font-mono uppercase tracking-wider text-white/50">
               Built-In Tools
@@ -81,6 +82,22 @@ export function FooterSection({
                 >
                   Open Workspace
                 </a>
+              </li>
+              <li>
+                <Link
+                  href="/tools"
+                  className="text-cyan-300 hover:text-white transition-colors font-medium"
+                >
+                  All 36 SEO Workflows
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/embed"
+                  className="text-white/70 hover:text-cyan-300 transition-colors"
+                >
+                  Embeddable Widget
+                </Link>
               </li>
               <li>
                 <a

@@ -1,18 +1,25 @@
 import type { NextConfig } from "next";
 
-const nextConfig: NextConfig = {
-  serverExternalPackages: ["sharp", "heic-convert"],
-  async headers() {
-    return [
-      {
-        source: "/(.*)",
-        headers: [
-          { key: "Cross-Origin-Embedder-Policy", value: "credentialless" },
-          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
-        ],
+const isStaticExport = process.env.NEXT_PUBLIC_STATIC_ONLY === "1";
+
+const nextConfig: NextConfig = isStaticExport
+  ? {
+      output: "export",
+      images: { unoptimized: true },
+    }
+  : {
+      serverExternalPackages: ["sharp", "heic-convert"],
+      async headers() {
+        return [
+          {
+            source: "/(.*)",
+            headers: [
+              { key: "Cross-Origin-Embedder-Policy", value: "credentialless" },
+              { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+            ],
+          },
+        ];
       },
-    ];
-  },
-};
+    };
 
 export default nextConfig;

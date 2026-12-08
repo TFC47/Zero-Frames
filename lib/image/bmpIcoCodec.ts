@@ -462,3 +462,183 @@ export function encodeRgbaToTiff(
   out.set(rgba.subarray(0, pixelByteLength), pixelOffset);
   return out;
 }
+
+function decodePackBits(src: Uint8Array, expectedBytes: number): Uint8Array {
+  const out = new Uint8Array(expectedBytes);
+  let inPos = 0;
+  let outPos = 0;
+
+  while (inPos < src.length && outPos < expectedBytes) {
+    const header = (src[inPos++] << 24) >> 24; // signed int8
+    if (header >= 0) {
+      const count = header + 1;
+      for (let i = 0; i < count && inPos < src.length && outPos < expectedBytes; i++) {
+        out[outPos++] = src[inPos++];
+      }
+    } else if (header !== -128) {
+      const repeat = -header + 1;
+      const val = src[inPos++] ?? 0;
+      for (let i = 0; i < repeat && outPos < expectedBytes; i++) {
+        out[outPos++] = val;
+      }
+    }
+  }
+  return out;
+}
+
+async function decodeDeflateStrip(src: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== "function") {
+    throw new Error("Deflate TIFF strip decompression is unavailable in this runtime");
+  }
+  const format = src.length >= 2 && src[0] === 0x78 ? "deflate" : "deflate-raw";
+  const ds = new DecompressionStream(format);
+  const copy = new Uint8Array(src.byteLength);
+  copy.set(src);
+  const stream = new Blob([copy]).stream().pipeThrough(ds);
+  const buf = await new Response(stream).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+/**
+ * Pure-TS Baseline TIFF decoder (Little/Big Endian; Uncompressed, PackBits & Deflate;
+ * Grayscale, Palette, RGB, and RGBA) for >4.5MB browser decoding without server calls (#3).
+ */
+export async function decodeTiffToRgba(
+  buf: Uint8Array
+): Promise<{ width: number; height: number; rgba: Uint8Array }> {
+  if (buf.length < 8) throw new Error("Invalid TIFF header");
+  const isLE = buf[0] === 0x49 && buf[1] === 0x49;
+  const isBE = buf[0] === 0x4d && buf[1] === 0x4d;
+  if (!isLE && !isBE) throw new Error("Not a valid TIFF file");
+
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (view.getUint16(2, isLE) !== 42) throw new Error("Unsupported BigTIFF or corrupt magic");
+  const ifdOffset = view.getUint32(4, isLE);
+  if (ifdOffset + 2 > buf.length) throw new Error("TIFF IFD out of bounds");
+
+  const typeByteSizes: Record<number, number> = {
+    1: 1,
+    2: 1,
+    3: 2,
+    4: 4,
+    5: 8,
+    6: 1,
+    7: 1,
+    8: 2,
+    9: 4,
+    10: 8,
+  };
+
+  const readTagNumbers = (entryOffset: number): number[] => {
+    const type = view.getUint16(entryOffset + 2, isLE);
+    const count = view.getUint32(entryOffset + 4, isLE);
+    const elemSize = typeByteSizes[type] ?? 1;
+    const totalBytes = count * elemSize;
+    const dataOffset =
+      totalBytes <= 4 ? entryOffset + 8 : view.getUint32(entryOffset + 8, isLE);
+    const vals: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const p = dataOffset + i * elemSize;
+      if (p + elemSize > buf.length) break;
+      if (type === 3) vals.push(view.getUint16(p, isLE));
+      else if (type === 4) vals.push(view.getUint32(p, isLE));
+      else vals.push(buf[p]);
+    }
+    return vals;
+  };
+
+  const entryCount = view.getUint16(ifdOffset, isLE);
+  const tags = new Map<number, number[]>();
+  for (let i = 0; i < entryCount; i++) {
+    const eOff = ifdOffset + 2 + i * 12;
+    if (eOff + 12 > buf.length) break;
+    const tag = view.getUint16(eOff, isLE);
+    tags.set(tag, readTagNumbers(eOff));
+  }
+
+  const width = tags.get(256)?.[0] ?? 0;
+  const height = tags.get(257)?.[0] ?? 0;
+  if (width <= 0 || height <= 0) throw new Error("TIFF missing dimensions");
+
+  const compression = tags.get(259)?.[0] ?? 1;
+  const photometric = tags.get(262)?.[0] ?? 2;
+  const stripOffsets = tags.get(273) ?? [];
+  const samplesPerPixel = tags.get(277)?.[0] ?? (photometric === 2 ? 3 : 1);
+  const rowsPerStrip = tags.get(278)?.[0] ?? height;
+  const stripByteCounts = tags.get(279) ?? [];
+  const planarConfig = tags.get(284)?.[0] ?? 1;
+  const predictor = tags.get(317)?.[0] ?? 1;
+  const colorMap = tags.get(320) ?? [];
+
+  if (planarConfig !== 1) {
+    throw new Error("Planar TIFF images are not supported in pure-TS decoder");
+  }
+  if (stripOffsets.length === 0) {
+    throw new Error("TIFF contains no strip image data");
+  }
+
+  const rgba = new Uint8Array(width * height * 4);
+  let currentRow = 0;
+
+  for (let s = 0; s < stripOffsets.length && currentRow < height; s++) {
+    const rowsInThisStrip = Math.min(rowsPerStrip, height - currentRow);
+    const expectedBytes = rowsInThisStrip * width * samplesPerPixel;
+    const start = stripOffsets[s];
+    const len = stripByteCounts[s] ?? expectedBytes;
+    const rawStrip = buf.subarray(start, Math.min(buf.length, start + len));
+
+    let stripPixels: Uint8Array;
+    if (compression === 1) {
+      stripPixels = rawStrip;
+    } else if (compression === 32773) {
+      stripPixels = decodePackBits(rawStrip, expectedBytes);
+    } else if (compression === 8 || compression === 32946) {
+      stripPixels = await decodeDeflateStrip(rawStrip);
+    } else {
+      throw new Error(`Unsupported TIFF compression code ${compression} in browser decoder`);
+    }
+
+    if (predictor === 2 && stripPixels.length >= expectedBytes) {
+      const decodedPred = new Uint8Array(stripPixels);
+      for (let r = 0; r < rowsInThisStrip; r++) {
+        const rowOff = r * width * samplesPerPixel;
+        for (let x = samplesPerPixel; x < width * samplesPerPixel; x++) {
+          decodedPred[rowOff + x] =
+            (decodedPred[rowOff + x] + decodedPred[rowOff + x - samplesPerPixel]) & 0xff;
+        }
+      }
+      stripPixels = decodedPred;
+    }
+
+    for (let r = 0; r < rowsInThisStrip; r++) {
+      const y = currentRow + r;
+      for (let x = 0; x < width; x++) {
+        const srcIdx = (r * width + x) * samplesPerPixel;
+        const dstIdx = (y * width + x) * 4;
+        if (photometric === 3 && colorMap.length >= 768) {
+          const idx = stripPixels[srcIdx] ?? 0;
+          const entries = colorMap.length / 3;
+          rgba[dstIdx] = (colorMap[idx] ?? 0) >> 8;
+          rgba[dstIdx + 1] = (colorMap[entries + idx] ?? 0) >> 8;
+          rgba[dstIdx + 2] = (colorMap[entries * 2 + idx] ?? 0) >> 8;
+          rgba[dstIdx + 3] = 255;
+        } else if (samplesPerPixel === 1) {
+          const val = stripPixels[srcIdx] ?? 0;
+          const v = photometric === 0 ? 255 - val : val;
+          rgba[dstIdx] = v;
+          rgba[dstIdx + 1] = v;
+          rgba[dstIdx + 2] = v;
+          rgba[dstIdx + 3] = 255;
+        } else {
+          rgba[dstIdx] = stripPixels[srcIdx] ?? 0;
+          rgba[dstIdx + 1] = stripPixels[srcIdx + 1] ?? 0;
+          rgba[dstIdx + 2] = stripPixels[srcIdx + 2] ?? 0;
+          rgba[dstIdx + 3] = samplesPerPixel >= 4 ? (stripPixels[srcIdx + 3] ?? 255) : 255;
+        }
+      }
+    }
+    currentRow += rowsInThisStrip;
+  }
+
+  return { width, height, rgba };
+}

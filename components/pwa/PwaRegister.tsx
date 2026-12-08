@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Download, Wifi, WifiOff, Share2, X } from "lucide-react";
+import { scheduleIdleVendorPrewarm } from "@/lib/runtime/deviceProfile";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -55,10 +56,14 @@ export function PwaRegister() {
         .register("/sw.js")
         .then(() => {
           if (active) setSwReady(true);
+          scheduleIdleVendorPrewarm();
         })
         .catch(() => {
           // Service worker registration skipped on unsupported origins
+          scheduleIdleVendorPrewarm();
         });
+    } else {
+      scheduleIdleVendorPrewarm();
     }
 
     // Consume Web Share Target files staged by /sw.js

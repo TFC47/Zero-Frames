@@ -27,6 +27,7 @@ import type { QueueItem } from "@/types/studio";
 import {
   AUDIO_FORMATS,
   buildMediaFfmpegArgs,
+  canUseLosslessStreamCopy,
   computeBitrateForTargetBytes,
   isAudioFormat,
   MEDIA_MIME_MAP,
@@ -52,10 +53,11 @@ import {
 } from "@/lib/storage/opfsScratch";
 import {
   isFolderBatchSupported,
-  pickInputFolderFiles,
+  pickInputFolderFilesUniversal,
   pickOutputFolder,
   writeBlobToFolder,
 } from "@/lib/storage/folderBatch";
+import { isStaticOnlyMode } from "@/lib/runtime/staticMode";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { QueueItemCard } from "@/components/shared/QueueItemCard";
 import { useObjectUrls } from "@/lib/memory/objectUrlManager";
@@ -136,6 +138,7 @@ export function MediaConverterModule() {
   const [videoBitrate, setVideoBitrate] = useState<string>("auto");
   const [preset, setPreset] = useState<CodecPreset>("veryfast");
   const [stripAudio, setStripAudio] = useState<boolean>(false);
+  const [streamCopy, setStreamCopy] = useState<boolean>(false);
   const [aspectPreset, setAspectPreset] = useState<VideoAspectPreset>("original");
   const [trimStartSec, setTrimStartSec] = useState<number>(0);
   const [trimEndSec, setTrimEndSec] = useState<number>(0);
@@ -166,14 +169,16 @@ export function MediaConverterModule() {
   const batchCancelledRef = useRef<boolean>(false);
 
   useEffect(() => {
-    fetch("/api/media/convert")
-      .then((r) => r.json())
-      .then((data) => {
-        if (typeof data?.nativeAvailable === "boolean") {
-          setNativeAvailable(data.nativeAvailable);
-        }
-      })
-      .catch(() => setNativeAvailable(false));
+    if (!isStaticOnlyMode()) {
+      fetch("/api/media/convert")
+        .then((r) => r.json())
+        .then((data) => {
+          if (typeof data?.nativeAvailable === "boolean") {
+            setNativeAvailable(data.nativeAvailable);
+          }
+        })
+        .catch(() => setNativeAvailable(false));
+    }
 
     probeWebCodecsCapabilities()
       .then((caps) => setWebcodecsCaps(caps))
@@ -387,6 +392,28 @@ export function MediaConverterModule() {
       const srcExt = getFileExtension(sourceFile.name);
       const eff = resolveEffectiveParams(item);
 
+      const mediaCfg = {
+        targetFormat,
+        audioBitrate: eff.audioBitrate,
+        sampleRate,
+        audioChannels,
+        videoBitrate: eff.videoBitrate,
+        resolutionHeight,
+        fps,
+        preset,
+        stripAudio,
+        inputIsAudioOnly: isAudioFormat(srcExt),
+        startTime: eff.startTime,
+        endTime: eff.endTime,
+        clipDurationSec: eff.clipDurationSec,
+        aspectPreset: eff.aspectPreset,
+        crop: eff.crop,
+        voiceDenoise,
+        audioFadeInSec: audioFadeInSec > 0 ? audioFadeInSec : undefined,
+        audioFadeOutSec: audioFadeOutSec > 0 ? audioFadeOutSec : undefined,
+      };
+      const allowCopy = streamCopy && canUseLosslessStreamCopy(srcExt, mediaCfg);
+
       return runner.runSingleFile({
         file: sourceFile,
         outputExt: targetFormat,
@@ -399,24 +426,8 @@ export function MediaConverterModule() {
         },
         buildArgs: (inName, outName) =>
           buildMediaFfmpegArgs(inName, outName, {
-            targetFormat,
-            audioBitrate: eff.audioBitrate,
-            sampleRate,
-            audioChannels,
-            videoBitrate: eff.videoBitrate,
-            resolutionHeight,
-            fps,
-            preset,
-            stripAudio,
-            inputIsAudioOnly: isAudioFormat(srcExt),
-            startTime: eff.startTime,
-            endTime: eff.endTime,
-            clipDurationSec: eff.clipDurationSec,
-            aspectPreset: eff.aspectPreset,
-            crop: eff.crop,
-            voiceDenoise,
-            audioFadeInSec: audioFadeInSec > 0 ? audioFadeInSec : undefined,
-            audioFadeOutSec: audioFadeOutSec > 0 ? audioFadeOutSec : undefined,
+            ...mediaCfg,
+            streamCopy: allowCopy,
           }).filter((a) => a !== "-y"),
       });
     },
@@ -429,6 +440,7 @@ export function MediaConverterModule() {
       resolutionHeight,
       resolveEffectiveParams,
       sampleRate,
+      streamCopy,
       stripAudio,
       targetFormat,
       voiceDenoise,
@@ -443,8 +455,31 @@ export function MediaConverterModule() {
       const stagedHandle = opfsHandlesRef.current.get(item.id);
       const sourceFile = stagedHandle ? await stagedHandle.readFile() : item.file;
       const eff = resolveEffectiveParams(item);
+      const srcExt = getFileExtension(sourceFile.name);
+      const allowStreamCopy =
+        streamCopy &&
+        canUseLosslessStreamCopy(srcExt, {
+          targetFormat,
+          audioBitrate: eff.audioBitrate,
+          sampleRate,
+          audioChannels,
+          videoBitrate: eff.videoBitrate,
+          resolutionHeight,
+          fps,
+          preset,
+          stripAudio,
+          inputIsAudioOnly: isAudioFormat(srcExt),
+          startTime: eff.startTime,
+          endTime: eff.endTime,
+          aspectPreset: eff.aspectPreset,
+          crop: eff.crop,
+          voiceDenoise,
+          audioFadeInSec: audioFadeInSec > 0 ? audioFadeInSec : undefined,
+          audioFadeOutSec: audioFadeOutSec > 0 ? audioFadeOutSec : undefined,
+        });
 
       const canGpuWebCodecs =
+        !allowStreamCopy &&
         Boolean(webcodecsCaps?.supported) &&
         !isAudioFormat(targetFormat) &&
         (targetFormat === "mp4" || targetFormat === "webm") &&
@@ -452,9 +487,11 @@ export function MediaConverterModule() {
         audioFadeInSec <= 0 &&
         audioFadeOutSec <= 0 &&
         (engineMode === "gpu" ||
-          (engineMode === "hybrid" && !nativeAvailable && sourceFile.size > 3.8 * 1024 * 1024));
+          (engineMode === "hybrid" &&
+            !nativeAvailable &&
+            sourceFile.size > 3.8 * 1024 * 1024));
 
-      const useServer = engineMode === "hybrid" && nativeAvailable;
+      const useServer = !isStaticOnlyMode() && engineMode === "hybrid" && nativeAvailable;
 
       setItems((prev) =>
         prev.map((it) =>
@@ -465,11 +502,13 @@ export function MediaConverterModule() {
                 status: "processing",
                 progress: 8,
                 errorMessage: undefined,
-                statusText: canGpuWebCodecs
-                  ? "Transcoding (WebCodecs GPU)..."
-                  : useServer
-                    ? "Transcoding (Native FFmpeg)..."
-                    : "Transcoding (WASM FFmpeg)...",
+                statusText: allowStreamCopy
+                  ? "Lossless Stream Copy (-c copy)..."
+                  : canGpuWebCodecs
+                    ? "Transcoding (WebCodecs GPU)..."
+                    : useServer
+                      ? "Transcoding (Native FFmpeg)..."
+                      : "Transcoding (FFmpeg WASM)...",
               }
             : it
         )
@@ -568,6 +607,9 @@ export function MediaConverterModule() {
             }
             if (audioFadeOutSec > 0) {
               fd.append("audioFadeOutSec", String(audioFadeOutSec));
+            }
+            if (allowStreamCopy) {
+              fd.append("streamCopy", "true");
             }
 
             const res = await fetch("/api/media/convert", {
@@ -682,6 +724,7 @@ export function MediaConverterModule() {
       revokeUrl,
       runViaWasm,
       sampleRate,
+      streamCopy,
       stripAudio,
       targetFormat,
       visualCrop,
@@ -689,6 +732,14 @@ export function MediaConverterModule() {
       webcodecsCaps,
     ]
   );
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", {
+        detail: { tool: "media-converter", dirty: items.length > 0 },
+      })
+    );
+  }, [items.length]);
 
   const handleConvertAll = async () => {
     const pending = items.filter((it) => it.status !== "processing");
@@ -947,6 +998,19 @@ export function MediaConverterModule() {
                   type="checkbox"
                   checked={stripAudio}
                   onChange={(e) => setStripAudio(e.target.checked)}
+                  className="w-4 h-4 accent-cyan-400 rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-white/80 flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-cyan-400" />
+                  Lossless Stream Copy (-c copy remux/trim)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={streamCopy}
+                  onChange={(e) => setStreamCopy(e.target.checked)}
                   className="w-4 h-4 accent-cyan-400 rounded"
                 />
               </label>
@@ -1261,68 +1325,66 @@ export function MediaConverterModule() {
             ]}
           />
 
-          {/* Folder Batch + Visual Trim & Crop Toggle Bar (#5, #10) */}
+          {/* Folder Batch + Visual Trim & Crop Toggle Bar (#5, #10 + Remedy #4) */}
           <div className="bg-[#060606] border border-white/10 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const picked = await pickInputFolderFilesUniversal({
+                      allowedExtensions: [
+                        "mp4",
+                        "mov",
+                        "mkv",
+                        "webm",
+                        "mpeg",
+                        "mpg",
+                        "avi",
+                        "mp3",
+                        "wav",
+                        "flac",
+                        "aac",
+                        "ogg",
+                        "m4a",
+                      ],
+                    });
+                    if (picked && picked.files.length > 0) {
+                      handleFilesAccepted(picked.files);
+                      setFolderStatusMsg(
+                        `Loaded ${picked.files.length} files from "${picked.directoryName}"`
+                      );
+                    }
+                  } catch {
+                    // Ignore cancel
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg border border-white/15 bg-black text-white/80 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-cyan-400" />
+                Input Folder
+              </button>
               {folderSupported && (
-                <>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const picked = await pickInputFolderFiles({
-                          allowedExtensions: [
-                            "mp4",
-                            "mov",
-                            "mkv",
-                            "webm",
-                            "mpeg",
-                            "mpg",
-                            "avi",
-                            "mp3",
-                            "wav",
-                            "flac",
-                            "aac",
-                            "ogg",
-                            "m4a",
-                          ],
-                        });
-                        if (picked && picked.files.length > 0) {
-                          handleFilesAccepted(picked.files);
-                          setFolderStatusMsg(
-                            `Loaded ${picked.files.length} files from "${picked.directoryName}"`
-                          );
-                        }
-                      } catch {
-                        // Ignore cancel
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg border border-white/15 bg-black text-white/80 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FolderInput className="w-3.5 h-3.5 text-cyan-400" />
-                    Input Folder
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const dir = await pickOutputFolder();
-                        setOutputDirHandle(dir);
-                        setFolderStatusMsg(`Writing outputs to "${dir.name}"`);
-                      } catch {
-                        // Ignore cancel
-                      }
-                    }}
-                    className={`px-3 py-1.5 rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-                      outputDirHandle
-                        ? "border-cyan-400 bg-cyan-400/15 text-cyan-300"
-                        : "border-white/15 bg-black text-white/80 hover:border-cyan-400/50 hover:text-cyan-300"
-                    }`}
-                  >
-                    <FolderOutput className="w-3.5 h-3.5 text-cyan-400" />
-                    {outputDirHandle ? `Out: ${outputDirHandle.name}` : "Output Folder"}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const dir = await pickOutputFolder();
+                      setOutputDirHandle(dir);
+                      setFolderStatusMsg(`Writing outputs to "${dir.name}"`);
+                    } catch {
+                      // Ignore cancel
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                    outputDirHandle
+                      ? "border-cyan-400 bg-cyan-400/15 text-cyan-300"
+                      : "border-white/15 bg-black text-white/80 hover:border-cyan-400/50 hover:text-cyan-300"
+                  }`}
+                >
+                  <FolderOutput className="w-3.5 h-3.5 text-cyan-400" />
+                  {outputDirHandle ? `Out: ${outputDirHandle.name}` : "Output Folder"}
+                </button>
               )}
               {items.length > 0 && (
                 <button

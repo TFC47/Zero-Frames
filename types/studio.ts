@@ -7,7 +7,8 @@ export type StudioToolId =
   | "bg-remover"
   | "ocr-tool"
   | "svg-icons"
-  | "pipelines";
+  | "pipelines"
+  | "launch-kit";
 
 export type QueueStatus =
   | "queued"

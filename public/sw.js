@@ -1,7 +1,8 @@
 /* Zero-Frames Offline PWA & Web Share Target Service Worker (#1) */
 
-const CACHE_NAME = "zero-frames-shell-v1";
+const CACHE_NAME = "zero-frames-shell-v2";
 const SHARE_CACHE = "zero-frames-share-v1";
+const MODELS_CACHE = "zero-frames-models-v1";
 
 const PRECACHE_URLS = [
   "/",
@@ -23,7 +24,9 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== CACHE_NAME && k !== SHARE_CACHE)
+          .filter(
+            (k) => k !== CACHE_NAME && k !== SHARE_CACHE && k !== MODELS_CACHE
+          )
           .map((k) => caches.delete(k))
       )
     )
@@ -80,7 +83,28 @@ self.addEventListener("fetch", (event) => {
     url.origin === self.location.origin &&
     url.searchParams.get("shared") === "1"
   ) {
-    event.respondWith(handleShareTarget(event.request));
+    // Persistent cache-first strategy for immutable heavy WASM/worker/font binaries
+  if (
+    url.pathname.startsWith("/vendor/") ||
+    url.pathname.startsWith("/fonts/")
+  ) {
+    event.respondWith(
+      caches.open(MODELS_CACHE).then((cache) =>
+        cache.match(event.request).then((cached) => {
+          if (cached) return cached;
+          return fetch(event.request).then((networkRes) => {
+            if (networkRes && networkRes.ok) {
+              cache.put(event.request, networkRes.clone());
+            }
+            return networkRes;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  event.respondWith(handleShareTarget(event.request));
     return;
   }
 
@@ -90,6 +114,27 @@ self.addEventListener("fetch", (event) => {
     url.origin !== self.location.origin ||
     url.pathname.startsWith("/api/")
   ) {
+    return;
+  }
+
+  // Persistent cache-first strategy for immutable heavy WASM/worker/font binaries
+  if (
+    url.pathname.startsWith("/vendor/") ||
+    url.pathname.startsWith("/fonts/")
+  ) {
+    event.respondWith(
+      caches.open(MODELS_CACHE).then((cache) =>
+        cache.match(event.request).then((cached) => {
+          if (cached) return cached;
+          return fetch(event.request).then((networkRes) => {
+            if (networkRes && networkRes.ok) {
+              cache.put(event.request, networkRes.clone());
+            }
+            return networkRes;
+          });
+        })
+      )
+    );
     return;
   }
 

@@ -47,7 +47,7 @@ export function AboutSection() {
             </h2>
 
             <p className="text-sm text-white/70 leading-relaxed">
-              Every day, teams and creators upload sensitive PDFs, receipts, portraits, and videos to ad-heavy converter websites that throttle speed or lock exports behind paywalls. <strong className="text-white">Zero-Frames</strong> replaces bloated online converters with six clean, fast utilities unified in one open-source web application.
+              Every day, teams and creators upload sensitive PDFs, receipts, portraits, and videos to ad-heavy converter websites that throttle speed or lock exports behind paywalls. <strong className="text-white">Zero-Frames</strong> replaces bloated online converters with ten fast utilities unified in one open-source web application.
             </p>
 
             <p className="text-sm text-white/65 leading-relaxed">
@@ -105,6 +105,31 @@ export function AboutSection() {
               );
             })}
           </div>
+        </div>
+
+        {/* Custom & Enterprise Pipeline Partner Card (Feature #10) */}
+        <div className="mt-10 bg-[#080d0f] border border-cyan-400/35 rounded-2xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <span className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+              Enterprise &amp; Self-Hosted Docker
+            </span>
+            <h3 className="text-xl font-bold text-white">
+              Need Custom AI, Media, or Document Pipelines Integrated Into Your Product?
+            </h3>
+            <p className="text-xs sm:text-sm text-white/65 leading-relaxed">
+              Run Zero-Frames privately inside your own VPC with the included Docker setup (`docker compose up`) or partner directly with{" "}
+              <strong className="text-white">Nxt Apex</strong> to build custom white-label document automation, OCR, and media workflows.
+            </p>
+          </div>
+          <a
+            href="https://nxt-apex.vercel.app"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shrink-0 px-5 py-3 rounded-xl text-xs sm:text-sm font-semibold bg-white text-black hover:bg-cyan-300 transition-colors inline-flex items-center justify-center gap-2"
+          >
+            <span>Partner with Nxt Apex</span>
+            <ArrowUpRight className="w-4 h-4" />
+          </a>
         </div>
       </div>
     </section>

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Film,
   Image as ImageIcon,
@@ -18,9 +19,12 @@ import {
   ScanText,
   Shapes,
   Workflow,
+  Rocket,
 } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
+import type { SeoToolEntry } from "@/lib/seo/toolLandingCatalog";
 import { PwaRegister } from "@/components/pwa/PwaRegister";
+import { EmbedGeneratorModal } from "@/components/shared/EmbedGeneratorModal";
 import { HeroSection } from "./HeroSection";
 import { AboutSection } from "./AboutSection";
 import { FooterSection } from "./FooterSection";
@@ -103,9 +107,18 @@ export const STUDIO_TOOLS: ToolNavMeta[] = [
     name: "Chained Multi-Step Pipelines",
     shortName: "Pipelines",
     tagline:
-      "Automate Resize → Budget → AI Cutout → PDF batch workflows in one local chain",
+      "Automate Resize → Budget → AI Cutout → PDF steps & Portal Pre-Flight Validation",
     badge: "Recipes",
     shortcut: "Alt+9",
+  },
+  {
+    id: "launch-kit",
+    name: "Launch Kit & Device Mockups",
+    shortName: "Launch Kit",
+    tagline:
+      "1-Click 6-platform Amazon/Shopify/Reels/OG assets + SaaS macOS/Browser/Phone mockups",
+    badge: "Marketing",
+    shortcut: "Alt+0",
   },
 ];
 
@@ -122,20 +135,24 @@ const TOOL_ICONS: Record<
   "ocr-tool": ScanText,
   "svg-icons": Shapes,
   pipelines: Workflow,
+  "launch-kit": Rocket,
 };
 
 export interface StudioShellProps {
   activeTool: StudioToolId;
   onSelectTool: (tool: StudioToolId) => void;
+  seoEntry?: SeoToolEntry;
   children: React.ReactNode;
 }
 
 export function StudioShell({
   activeTool,
   onSelectTool,
+  seoEntry,
   children,
 }: StudioShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showEmbedModal, setShowEmbedModal] = useState(false);
   const currentMeta =
     STUDIO_TOOLS.find((t) => t.id === activeTool) ?? STUDIO_TOOLS[0];
 
@@ -148,9 +165,12 @@ export function StudioShell({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMobileMenuOpen(false);
+      if (e.key === "Escape") {
+        setMobileMenuOpen(false);
+        setShowEmbedModal(false);
+      }
       if (!e.altKey) return;
-      const idx = Number(e.key) - 1;
+      const idx = e.key === "0" ? 9 : Number(e.key) - 1;
       if (idx >= 0 && idx < STUDIO_TOOLS.length) {
         e.preventDefault();
         onSelectTool(STUDIO_TOOLS[idx].id);
@@ -224,6 +244,20 @@ export function StudioShell({
             >
               Toolkit
             </a>
+            <Link
+              href="/tools"
+              className="text-white/75 hover:text-cyan-300 transition-colors"
+            >
+              Workflows (36)
+            </Link>
+            <button
+              type="button"
+              onClick={() => setShowEmbedModal(true)}
+              className="text-white/75 hover:text-cyan-300 transition-colors inline-flex items-center gap-1"
+            >
+              <Code2 className="w-4 h-4 text-cyan-400" />
+              <span>Embed</span>
+            </button>
             <a
               href="#about"
               className="text-white/75 hover:text-cyan-300 transition-colors"
@@ -361,6 +395,7 @@ export function StudioShell({
         tools={STUDIO_TOOLS}
         activeTool={activeTool}
         toolIcons={TOOL_ICONS}
+        seoEntry={seoEntry}
         onSelectToolAndScroll={handleSelectAndScroll}
       />
 
@@ -369,8 +404,8 @@ export function StudioShell({
         id="workspace"
         className="flex-1 max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-6"
       >
-        {/* Spacious Horizontal 9-Tool Switcher on Desktop/Tablet */}
-        <div className="hidden md:grid md:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-1.5 bg-[#060606] border border-white/10 rounded-2xl p-2">
+        {/* Spacious Horizontal 10-Tool Switcher on Desktop/Tablet */}
+        <div className="hidden md:grid md:grid-cols-5 xl:grid-cols-10 gap-1.5 bg-[#060606] border border-white/10 rounded-2xl p-2">
           {STUDIO_TOOLS.map((t) => {
             const Icon = TOOL_ICONS[t.id];
             const active = t.id === activeTool;
@@ -419,6 +454,26 @@ export function StudioShell({
 
         {/* Active Module Workspace */}
         <div>{children}</div>
+
+        {/* Dedicated FAQ Section for SEO Landing Pages */}
+        {seoEntry && seoEntry.faqs.length > 0 && (
+          <section className="bg-[#060606] border border-white/10 rounded-2xl p-6 space-y-4">
+            <h2 className="text-lg font-bold text-white">
+              Frequently Asked Questions — {seoEntry.presetLabel}
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {seoEntry.faqs.map((f) => (
+                <div
+                  key={f.q}
+                  className="bg-black border border-white/10 rounded-xl p-4 space-y-1.5"
+                >
+                  <h3 className="text-xs font-semibold text-cyan-300">{f.q}</h3>
+                  <p className="text-xs text-white/70 leading-relaxed">{f.a}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </main>
 
       {/* About Section */}
@@ -456,7 +511,9 @@ export function StudioShell({
                             ? "OCR"
                             : tool.id === "svg-icons"
                               ? "SVG"
-                              : "Flow";
+                              : tool.id === "pipelines"
+                                ? "Flow"
+                                : "Launch";
             return (
               <button
                 key={tool.id}
@@ -482,6 +539,14 @@ export function StudioShell({
       </nav>
 
       <PwaRegister />
+
+      {showEmbedModal && (
+        <EmbedGeneratorModal
+          tools={STUDIO_TOOLS}
+          defaultTool={activeTool}
+          onClose={() => setShowEmbedModal(false)}
+        />
+      )}
     </div>
   );
 }

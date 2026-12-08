@@ -130,6 +130,7 @@ export async function POST(request: Request) {
         audioFadeOutSec: formData.get("audioFadeOutSec")
           ? Number(formData.get("audioFadeOutSec"))
           : undefined,
+        streamCopy: formData.get("streamCopy") === "true",
       },
       request.signal
     );

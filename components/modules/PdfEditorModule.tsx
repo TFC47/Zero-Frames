@@ -31,10 +31,12 @@ import {
   ClipboardList,
   GitCompare,
   CheckCircle2,
+  ShieldAlert,
 } from "lucide-react";
 import {
   buildEditedPdf,
   buildRasterizedPdf,
+  compressPdfEmbeddedImagesOnly,
   convertImagesToPdf,
   extractPdfFormFields,
   fillPdfFormFields,
@@ -60,6 +62,13 @@ import {
   computeWordDiff,
   type PdfWordDiffResult,
 } from "@/lib/pdf/pdfDiff";
+import {
+  PII_CATEGORY_LABELS,
+  scanPdfTextItemsForPii,
+  type PdfPiiRedactionBox,
+  type PdfTextItemLike,
+  type PiiCategory,
+} from "@/lib/pdf/piiDetector";
 import { SignatureModal, type SignatureResult } from "./pdf/SignatureModal";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { useObjectUrls } from "@/lib/memory/objectUrlManager";
@@ -95,7 +104,7 @@ export function PdfEditorModule() {
   const { createUrl, revokeUrl, revokeAll } = useObjectUrls();
 
   const [workspaceMode, setWorkspaceMode] = useState<
-    "editor" | "images-to-pdf" | "forms" | "diff"
+    "editor" | "images-to-pdf" | "forms" | "diff" | "pii-redact"
   >("editor");
 
   // Loaded PDF sources & virtual editable page array
@@ -141,9 +150,17 @@ export function PdfEditorModule() {
   const [rangeInput, setRangeInput] = useState<string>("1");
   const [flattenRedactions, setFlattenRedactions] = useState<boolean>(false);
   const [compressLevel, setCompressLevel] = useState<
-    "lossless" | "medium" | "extreme" | "budget"
-  >("medium");
+    "lossless" | "vector-safe" | "medium" | "extreme" | "budget"
+  >("vector-safe");
   const [targetPdfBudgetMb, setTargetPdfBudgetMb] = useState<number>(2);
+
+  // Automated PII Auto-Redactor state (#6)
+  const [piiCategories, setPiiCategories] = useState<Set<PiiCategory>>(
+    () => new Set<PiiCategory>(["email", "phone", "card", "ssn", "pan", "aadhaar"])
+  );
+  const [piiHits, setPiiHits] = useState<
+    { pageIdx: number; box: PdfPiiRedactionBox; selected: boolean }[]
+  >([]);
 
   // AcroForm Filler state (#13)
   const [formFileName, setFormFileName] = useState<string>("");
@@ -731,24 +748,82 @@ export function PdfEditorModule() {
     }
   };
 
+  // Track active dirty state for smart idle module lifecycle (Remedy #6)
+  useEffect(() => {
+    const dirty =
+      pages.length > 0 ||
+      imgCards.length > 0 ||
+      formPdfBytes !== null ||
+      diffFileA !== null ||
+      diffFileB !== null;
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", { detail: { tool: "pdf-editor", dirty } })
+    );
+  }, [diffFileA, diffFileB, formPdfBytes, imgCards.length, pages.length]);
+
   const handleCompressPdf = async () => {
     if (pages.length === 0) return;
     setBusyLabel("Compressing PDF...");
     try {
+      const reencodeEmbeddedJpeg = async (
+        jpegBytes: Uint8Array,
+        w: number,
+        h: number
+      ): Promise<{ bytes: Uint8Array; width: number; height: number } | null> => {
+        try {
+          const copy = new Uint8Array(jpegBytes.byteLength);
+          copy.set(jpegBytes);
+          const bmp = await createImageBitmap(new Blob([copy], { type: "image/jpeg" }));
+          const scale = Math.max(w, h) > 1400 ? 1400 / Math.max(w, h) : 1;
+          const dw = Math.max(1, Math.round((bmp.width || w || 1) * scale));
+          const dh = Math.max(1, Math.round((bmp.height || h || 1) * scale));
+          const c = document.createElement("canvas");
+          c.width = dw;
+          c.height = dh;
+          c.getContext("2d")!.drawImage(bmp, 0, 0, dw, dh);
+          bmp.close();
+          const nextBlob = await new Promise<Blob | null>((res) =>
+            c.toBlob((b) => res(b), "image/jpeg", 0.65)
+          );
+          if (!nextBlob) return null;
+          return {
+            bytes: new Uint8Array(await nextBlob.arrayBuffer()),
+            width: dw,
+            height: dh,
+          };
+        } catch {
+          return null;
+        }
+      };
+
       let compressedBytes: Uint8Array;
       if (compressLevel === "lossless") {
         compressedBytes = await buildEditedPdf(getSourceBytesMap(), pages, {
           stripMetadata: true,
           useObjectStreams: true,
         });
+      } else if (compressLevel === "vector-safe") {
+        const baseBytes = await buildEditedPdf(getSourceBytesMap(), pages, {
+          stripMetadata: true,
+          useObjectStreams: true,
+        });
+        const vecRes = await compressPdfEmbeddedImagesOnly(
+          baseBytes,
+          reencodeEmbeddedJpeg
+        );
+        compressedBytes = vecRes.bytes;
       } else if (compressLevel === "budget") {
         const baseBytes = await buildEditedPdf(getSourceBytesMap(), pages, {
           stripMetadata: true,
           useObjectStreams: true,
         });
         const targetBytes = Math.max(50 * 1024, Math.round(targetPdfBudgetMb * 1024 * 1024));
-        if (baseBytes.byteLength <= targetBytes) {
-          compressedBytes = baseBytes;
+        const vectorFirst = await compressPdfEmbeddedImagesOnly(
+          baseBytes,
+          reencodeEmbeddedJpeg
+        );
+        if (vectorFirst.bytes.byteLength <= targetBytes) {
+          compressedBytes = vectorFirst.bytes;
         } else {
           const proxy = await loadPdfDocumentProxy(baseBytes);
           try {
@@ -759,7 +834,7 @@ export function PdfEditorModule() {
               { scale: 0.85, quality: 0.36 },
               { scale: 0.72, quality: 0.25 },
             ];
-            let chosen = baseBytes;
+            let chosen = vectorFirst.bytes;
             for (const step of presets) {
               const rasterPages = [];
               for (let i = 0; i < proxy.numPages; i++) {
@@ -815,12 +890,134 @@ export function PdfEditorModule() {
       triggerDownload(blob, "zeroframes_compressed.pdf");
       setStatusBanner({
         tone: "success",
-        text: `Compressed PDF: ${formatBytes(totalInputBytes)} → ${formatBytes(blob.size)} (${delta.label})`,
+        text: `Compressed PDF (${compressLevel}): ${formatBytes(totalInputBytes)} → ${formatBytes(blob.size)} (${delta.label})`,
       });
     } catch (err) {
       setStatusBanner({
         tone: "error",
         text: err instanceof Error ? err.message : "Compression failed",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  // Feature #6: Scan loaded PDF pages for PII & stage redactions
+  const handleScanPdfForPii = async () => {
+    if (pages.length === 0) return;
+    setBusyLabel("Scanning PDF pages for sensitive PII...");
+    setStatusBanner(null);
+    try {
+      const found: { pageIdx: number; box: PdfPiiRedactionBox; selected: boolean }[] =
+        [];
+      for (let idx = 0; idx < pages.length; idx++) {
+        const p = pages[idx];
+        const srcDoc = sourceDocsRef.current.get(p.sourceDocId);
+        if (!srcDoc) continue;
+        const pageProxy = await srcDoc.proxy.getPage(p.sourcePageIndex + 1);
+        const viewport = pageProxy.getViewport({ scale: 1 });
+        const textContent = await pageProxy.getTextContent();
+        const textItems: PdfTextItemLike[] = [];
+        for (const item of textContent.items) {
+          if (typeof (item as { str?: unknown }).str === "string") {
+            const ti = item as {
+              str: string;
+              transform: number[];
+              width: number;
+              height: number;
+            };
+            textItems.push(ti);
+          }
+        }
+        const boxes = scanPdfTextItemsForPii(
+          textItems,
+          viewport.width,
+          viewport.height,
+          piiCategories
+        );
+        for (const box of boxes) {
+          found.push({ pageIdx: idx, box, selected: true });
+        }
+      }
+      setPiiHits(found);
+      setStatusBanner({
+        tone: "success",
+        text:
+          found.length > 0
+            ? `Detected ${found.length} PII match(es) across ${pages.length} page(s).`
+            : "Zero PII text tokens detected across loaded pages.",
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "PII scan failed",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const handleApplyAndBurnPiiRedactions = async () => {
+    const activeHits = piiHits.filter((h) => h.selected);
+    if (activeHits.length === 0) return;
+    setBusyLabel("Applying & burning PII redactions irreversibly...");
+    try {
+      const updatedPages = pages.map((page, pageIdx) => {
+        const hitsForPage = activeHits.filter((h) => h.pageIdx === pageIdx);
+        if (hitsForPage.length === 0) return page;
+        const nextAnns: PdfAnnotation[] = [
+          ...page.annotations,
+          ...hitsForPage.map((h) => ({
+            id: uid("pii"),
+            kind: "redact" as const,
+            nx: h.box.nx,
+            ny: h.box.ny,
+            nw: h.box.nw,
+            nh: h.box.nh,
+            color: "#000000",
+          })),
+        ];
+        return { ...page, annotations: nextAnns };
+      });
+      setPages(updatedPages);
+
+      const editedBytes = await buildEditedPdf(getSourceBytesMap(), updatedPages);
+      const redactedPageIndices = new Set(activeHits.map((h) => h.pageIdx));
+      const proxy = await loadPdfDocumentProxy(editedBytes);
+      const replacements = new Map<number, RasterizedPageInput>();
+      try {
+        for (const idx of redactedPageIndices) {
+          const rendered = await renderPdfPageToBlob(proxy, idx, {
+            scale: 2,
+            mimeType: "image/jpeg",
+            quality: 0.92,
+          });
+          replacements.set(idx, {
+            jpegBytes: new Uint8Array(await rendered.blob.arrayBuffer()),
+            widthPt: rendered.widthPt,
+            heightPt: rendered.heightPt,
+          });
+        }
+      } finally {
+        await disposePdfDocumentProxy(proxy);
+      }
+
+      const finalBytes = await replacePagesWithRasterizedBitmaps(
+        editedBytes,
+        replacements
+      );
+      triggerDownload(
+        new Blob([new Uint8Array(finalBytes)], { type: "application/pdf" }),
+        "zeroframes_pii_redacted.pdf"
+      );
+      setStatusBanner({
+        tone: "success",
+        text: `Applied & flattened ${activeHits.length} PII redaction(s) on ${redactedPageIndices.size} page(s).`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Failed to burn PII redactions",
       });
     } finally {
       setBusyLabel(null);
@@ -1134,6 +1331,17 @@ export function PdfEditorModule() {
           >
             <GitCompare className="w-4 h-4" />
             Compare / Diff
+          </button>
+          <button
+            onClick={() => setWorkspaceMode("pii-redact")}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+              workspaceMode === "pii-redact"
+                ? "bg-cyan-400 text-black shadow-[0_0_18px_rgba(34,211,238,0.25)]"
+                : "text-white/60 hover:text-white"
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4" />
+            PII Auto-Redactor
           </button>
         </div>
 
@@ -1540,6 +1748,113 @@ export function PdfEditorModule() {
               )}
             </div>
           )}
+        </div>
+      ) : workspaceMode === "pii-redact" ? (
+        /* MODE 5: Automated PII & Compliance Redactor (Feature #6) */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-cyan-400" />
+              Automated PII Detection
+            </h2>
+            <p className="text-xs text-white/55">
+              Scans PDF text coordinates locally for emails, phone numbers, Luhn-checked cards, SSNs, PAN, Aadhaar, and IBANs, then burns irreversible black boxes onto redacted pages.
+            </p>
+
+            <div className="space-y-2 pt-1 border-t border-white/10">
+              {(Object.keys(PII_CATEGORY_LABELS) as PiiCategory[]).map((cat) => (
+                <label
+                  key={cat}
+                  className="flex items-center justify-between text-xs text-white/80 cursor-pointer"
+                >
+                  <span>{PII_CATEGORY_LABELS[cat]}</span>
+                  <input
+                    type="checkbox"
+                    checked={piiCategories.has(cat)}
+                    onChange={(e) => {
+                      setPiiCategories((prev) => {
+                        const next = new Set(prev);
+                        if (e.target.checked) next.add(cat);
+                        else next.delete(cat);
+                        return next;
+                      });
+                    }}
+                    className="w-4 h-4 accent-cyan-400 rounded"
+                  />
+                </label>
+              ))}
+            </div>
+
+            {pages.length === 0 && (
+              <p className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 rounded-xl p-3">
+                Load a PDF first in the &ldquo;PDF Editor &amp; Pages&rdquo; tab (or upload one there), then click Scan.
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={pages.length === 0 || Boolean(busyLabel)}
+              onClick={handleScanPdfForPii}
+              className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold bg-white text-black hover:bg-cyan-300 disabled:opacity-35"
+            >
+              Scan {pages.length} Page(s) for PII
+            </button>
+
+            <button
+              type="button"
+              disabled={piiHits.filter((h) => h.selected).length === 0 || Boolean(busyLabel)}
+              onClick={handleApplyAndBurnPiiRedactions}
+              className="w-full py-3 px-4 rounded-xl text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
+            >
+              <Download className="w-4 h-4" />
+              Burn-In {piiHits.filter((h) => h.selected).length} Redaction(s) &amp; Export PDF
+            </button>
+          </div>
+
+          <div className="lg:col-span-8 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+              Detected Sensitive Tokens ({piiHits.length})
+            </h3>
+            {piiHits.length === 0 ? (
+              <div className="py-12 text-center text-xs text-white/50">
+                Click &ldquo;Scan Page(s) for PII&rdquo; to inspect emails, IDs, cards, and phone numbers locally.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
+                {piiHits.map((hit, idx) => (
+                  <label
+                    key={`${hit.pageIdx}-${hit.box.id}-${idx}`}
+                    className="flex items-center justify-between gap-3 bg-black border border-white/15 rounded-xl px-3.5 py-2.5 text-xs cursor-pointer hover:border-cyan-400/40"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={hit.selected}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setPiiHits((prev) =>
+                            prev.map((row, rIdx) =>
+                              rIdx === idx ? { ...row, selected: checked } : row
+                            )
+                          );
+                        }}
+                        className="w-4 h-4 accent-cyan-400 rounded shrink-0"
+                      />
+                      <span className="px-2 py-0.5 rounded bg-cyan-400/15 border border-cyan-400/35 text-cyan-300 font-mono text-[10px] uppercase shrink-0">
+                        {hit.box.category}
+                      </span>
+                      <span className="font-mono text-white truncate">
+                        {hit.box.matchedText}
+                      </span>
+                    </div>
+                    <span className="text-white/50 font-mono shrink-0">
+                      Page {hit.pageIdx + 1}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       ) : workspaceMode === "images-to-pdf" ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -2392,12 +2707,18 @@ export function PdfEditorModule() {
                   value={compressLevel}
                   onChange={(e) =>
                     setCompressLevel(
-                      e.target.value as "lossless" | "medium" | "extreme" | "budget"
+                      e.target.value as
+                        | "lossless"
+                        | "vector-safe"
+                        | "medium"
+                        | "extreme"
+                        | "budget"
                     )
                   }
                   className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-cyan-400 focus:outline-none"
                 >
-                  <option value="lossless">Lossless Stream & Metadata Strip</option>
+                  <option value="vector-safe">Vector-Safe Image Recompress (Selectable Text)</option>
+                  <option value="lossless">Lossless Stream &amp; Metadata Strip</option>
                   <option value="medium">Medium Compression (135 DPI)</option>
                   <option value="extreme">Extreme Shrink (96 DPI)</option>
                   <option value="budget">Fit Under Target Size (MB)</option>

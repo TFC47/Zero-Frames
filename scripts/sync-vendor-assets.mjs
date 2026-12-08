@@ -69,3 +69,24 @@ if (
     path.join(vendorDir, "pdf.worker.min.mjs")
   );
 }
+
+// Sync multi-threaded @ffmpeg/core-mt runtime assets (Remedy #7)
+const ffmpegMtOutDir = path.join(vendorDir, "ffmpeg-mt");
+fs.mkdirSync(ffmpegMtOutDir, { recursive: true });
+for (const fname of [
+  "ffmpeg-core.js",
+  "ffmpeg-core.wasm",
+  "ffmpeg-core.worker.js",
+]) {
+  if (
+    !copyIfPresent(
+      `node_modules/@ffmpeg/core-mt/dist/esm/${fname}`,
+      path.join(ffmpegMtOutDir, fname)
+    )
+  ) {
+    copyIfPresent(
+      `node_modules/@ffmpeg/core-mt/dist/umd/${fname}`,
+      path.join(ffmpegMtOutDir, fname)
+    );
+  }
+}

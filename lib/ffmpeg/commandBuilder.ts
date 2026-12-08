@@ -80,6 +80,31 @@ export interface MediaConvertConfig {
   voiceDenoise?: boolean;
   audioFadeInSec?: number;
   audioFadeOutSec?: number;
+  streamCopy?: boolean;
+}
+
+const STREAM_COPY_VIDEO_CONTAINERS = new Set(["mp4", "mov", "mkv"]);
+
+/**
+ * Returns true if the requested conversion can bypass full decoding/encoding via `-c copy` (Remedy #7).
+ */
+export function canUseLosslessStreamCopy(
+  sourceExt: string,
+  cfg: MediaConvertConfig
+): boolean {
+  const src = sourceExt.toLowerCase().replace(/^\./, "");
+  const dst = cfg.targetFormat.toLowerCase();
+  if (!src) return false;
+  if (cfg.inputIsAudioOnly && !isAudioFormat(dst)) return false;
+  if (cfg.crop || (cfg.aspectPreset && cfg.aspectPreset !== "original")) return false;
+  if ((cfg.resolutionHeight ?? 0) > 0 || (cfg.fps ?? 0) > 0) return false;
+  if (cfg.videoBitrate && cfg.videoBitrate !== "auto") return false;
+  if (cfg.voiceDenoise || (cfg.audioFadeInSec ?? 0) > 0 || (cfg.audioFadeOutSec ?? 0) > 0) {
+    return false;
+  }
+  if ((cfg.sampleRate ?? 0) > 0 || (cfg.audioChannels ?? 0) > 0) return false;
+  if (src === dst) return true;
+  return STREAM_COPY_VIDEO_CONTAINERS.has(src) && STREAM_COPY_VIDEO_CONTAINERS.has(dst);
 }
 
 /**
@@ -185,6 +210,34 @@ export function buildMediaFfmpegArgs(
   const trimStart = cfg.startTime && cfg.startTime > 0 ? cfg.startTime : 0;
   const trimEnd = cfg.endTime && cfg.endTime > trimStart ? cfg.endTime : 0;
   const afParts = buildAudioFilterChain(cfg);
+
+  // Instant lossless `-c copy` fast-path (Remedy #7)
+  if (
+    cfg.streamCopy &&
+    !cfg.inputIsAudioOnly &&
+    !cfg.crop &&
+    (!cfg.aspectPreset || cfg.aspectPreset === "original") &&
+    !(cfg.resolutionHeight && cfg.resolutionHeight > 0) &&
+    !(cfg.fps && cfg.fps > 0) &&
+    afParts.length === 0
+  ) {
+    const args: string[] = ["-y"];
+    if (trimStart > 0) args.push("-ss", trimStart.toFixed(2));
+    if (trimEnd > trimStart) args.push("-t", (trimEnd - trimStart).toFixed(2));
+    args.push("-i", inputPath);
+    if (isAudioFormat(fmt)) {
+      args.push("-vn", "-c:a", "copy");
+    } else if (cfg.stripAudio) {
+      args.push("-c:v", "copy", "-an");
+    } else {
+      args.push("-c", "copy");
+    }
+    if (fmt === "mp4" || fmt === "mov") {
+      args.push("-movflags", "+faststart");
+    }
+    args.push(outputPath);
+    return args;
+  }
 
   // Case 1: Target is an Audio Format (including video -> audio extraction)
   if (isAudioFormat(fmt)) {

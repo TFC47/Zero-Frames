@@ -61,6 +61,7 @@ async function rasterizeImageToUniformPng(
 export class WasmFfmpegRunner {
   private ffmpeg: FFmpeg | null = null;
   private loadingPromise: Promise<FFmpeg> | null = null;
+  public isMultiThreaded = false;
 
   async ensureLoaded(): Promise<FFmpeg> {
     if (this.ffmpeg && this.ffmpeg.loaded) {
@@ -77,28 +78,60 @@ export class WasmFfmpegRunner {
           "/vendor/ffmpeg/ffmpeg-worker.mjs",
           "text/javascript"
         );
-        try {
-          await instance.load({
-            classWorkerURL,
-            coreURL: await toBlobURL(
-              "/vendor/ffmpeg/ffmpeg-core.js",
-              "text/javascript"
-            ),
-            wasmURL: await toBlobURL(
-              "/vendor/ffmpeg/ffmpeg-core.wasm",
-              "application/wasm"
-            ),
-          });
-        } catch {
-          const cdnBase = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
-          await instance.load({
-            classWorkerURL,
-            coreURL: await toBlobURL(`${cdnBase}/ffmpeg-core.js`, "text/javascript"),
-            wasmURL: await toBlobURL(
-              `${cdnBase}/ffmpeg-core.wasm`,
-              "application/wasm"
-            ),
-          });
+        const canMt =
+          typeof SharedArrayBuffer !== "undefined" &&
+          Boolean((globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated);
+
+        let loaded = false;
+        if (canMt) {
+          try {
+            await instance.load({
+              classWorkerURL,
+              coreURL: await toBlobURL(
+                "/vendor/ffmpeg-mt/ffmpeg-core.js",
+                "text/javascript"
+              ),
+              wasmURL: await toBlobURL(
+                "/vendor/ffmpeg-mt/ffmpeg-core.wasm",
+                "application/wasm"
+              ),
+              workerURL: await toBlobURL(
+                "/vendor/ffmpeg-mt/ffmpeg-core.worker.js",
+                "text/javascript"
+              ),
+            });
+            this.isMultiThreaded = true;
+            loaded = true;
+          } catch {
+            this.isMultiThreaded = false;
+          }
+        }
+
+        if (!loaded) {
+          try {
+            await instance.load({
+              classWorkerURL,
+              coreURL: await toBlobURL(
+                "/vendor/ffmpeg/ffmpeg-core.js",
+                "text/javascript"
+              ),
+              wasmURL: await toBlobURL(
+                "/vendor/ffmpeg/ffmpeg-core.wasm",
+                "application/wasm"
+              ),
+            });
+          } catch {
+            const cdnBase = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
+            await instance.load({
+              classWorkerURL,
+              coreURL: await toBlobURL(`${cdnBase}/ffmpeg-core.js`, "text/javascript"),
+              wasmURL: await toBlobURL(
+                `${cdnBase}/ffmpeg-core.wasm`,
+                "application/wasm"
+              ),
+            });
+          }
+          this.isMultiThreaded = false;
         }
         this.ffmpeg = instance;
         this.loadingPromise = null;

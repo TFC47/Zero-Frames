@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ScanText,
   Upload,
@@ -10,10 +10,13 @@ import {
   Download,
   Loader2,
   Trash2,
+  Receipt,
+  FileSpreadsheet,
 } from "lucide-react";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import {
   disposePdfDocumentProxy,
+  extractPdfPageText,
   loadPdfDocumentProxy,
   renderPdfPageToBlob,
 } from "@/lib/pdf/pdfClientRenderer";
@@ -21,6 +24,11 @@ import {
   buildSearchablePdfFromOcr,
   type OcrSearchablePageInput,
 } from "@/lib/pdf/pdfEngine";
+import {
+  extractStructuredInvoice,
+  invoicesToCsv,
+  type ExtractedInvoiceRecord,
+} from "@/lib/ocr/invoiceExtractor";
 import { formatBytes, replaceExtension, triggerDownload } from "@/lib/utils/formatters";
 
 const OCR_LANGUAGES = [
@@ -43,6 +51,7 @@ interface OcrPageOutput extends OcrSearchablePageInput {
 }
 
 export function OcrModule() {
+  const [ocrMode, setOcrMode] = useState<"text" | "invoices">("text");
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [language, setLanguage] = useState<string>("eng");
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -53,6 +62,92 @@ export function OcrModule() {
   const [ocrPages, setOcrPages] = useState<OcrPageOutput[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+
+  // Batch Invoice / Receipt -> CSV / JSON (#4)
+  const [invoiceRecords, setInvoiceRecords] = useState<ExtractedInvoiceRecord[]>([]);
+
+  useEffect(() => {
+    const dirty = Boolean(sourceFile || ocrPages.length > 0 || invoiceRecords.length > 0);
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", { detail: { tool: "ocr-tool", dirty } })
+    );
+  }, [invoiceRecords.length, ocrPages.length, sourceFile]);
+
+  const runBatchInvoiceExtract = async (files: File[]) => {
+    if (files.length === 0) return;
+    setIsRunning(true);
+    setErrorMsg(null);
+    setProgressPct(5);
+    setStageText(`Parsing ${files.length} invoice(s) / receipt(s)...`);
+
+    const results: ExtractedInvoiceRecord[] = [];
+    let worker: Awaited<ReturnType<(typeof import("tesseract.js"))["createWorker"]>> | null =
+      null;
+
+    const getOcrWorker = async () => {
+      if (!worker) {
+        const { createWorker } = await import("tesseract.js");
+        worker = await createWorker(language);
+      }
+      return worker;
+    };
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        setStageText(`Reading ${f.name} (${i + 1}/${files.length})...`);
+        setProgressPct(Math.round(((i + 0.4) / files.length) * 95));
+
+        let combinedText = "";
+        const isPdf =
+          f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
+
+        if (isPdf) {
+          const bytes = new Uint8Array(await f.arrayBuffer());
+          const proxy = await loadPdfDocumentProxy(bytes);
+          try {
+            const pageTexts: string[] = [];
+            for (let p = 0; p < Math.min(proxy.numPages, 5); p++) {
+              const directText = await extractPdfPageText(proxy, p);
+              if (directText.length >= 25) {
+                pageTexts.push(directText);
+              } else {
+                const rendered = await renderPdfPageToBlob(proxy, p, {
+                  scale: 2,
+                  mimeType: "image/png",
+                });
+                const w = await getOcrWorker();
+                const ocrRes = await w.recognize(rendered.blob);
+                pageTexts.push(ocrRes.data.text);
+              }
+            }
+            combinedText = pageTexts.join("\n");
+          } finally {
+            await disposePdfDocumentProxy(proxy);
+          }
+        } else {
+          const w = await getOcrWorker();
+          const ocrRes = await w.recognize(f);
+          combinedText = ocrRes.data.text;
+        }
+
+        results.push(extractStructuredInvoice(combinedText, f.name));
+      }
+
+      setInvoiceRecords((prev) => [...prev, ...results]);
+      setProgressPct(100);
+      setStageText(`Extracted ${results.length} structured invoice record(s).`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Batch invoice extraction failed"
+      );
+    } finally {
+      if (worker) {
+        await (worker as { terminate: () => Promise<unknown> }).terminate().catch(() => undefined);
+      }
+      setIsRunning(false);
+    }
+  };
 
   const runOcrPipeline = async (file: File, lang: string) => {
     setIsRunning(true);
@@ -241,7 +336,160 @@ export function OcrModule() {
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <div className="space-y-5">
+      {/* Mode Switcher: Standard OCR vs Batch Invoice/Receipt -> CSV/JSON (#4) */}
+      <div className="bg-[#060606] border border-white/10 rounded-2xl p-2 flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          onClick={() => setOcrMode("text")}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+            ocrMode === "text"
+              ? "bg-cyan-400 text-black"
+              : "text-white/65 hover:text-white"
+          }`}
+        >
+          <ScanText className="w-4 h-4" />
+          Text & Searchable PDF
+        </button>
+        <button
+          type="button"
+          onClick={() => setOcrMode("invoices")}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+            ocrMode === "invoices"
+              ? "bg-cyan-400 text-black"
+              : "text-white/65 hover:text-white"
+          }`}
+        >
+          <Receipt className="w-4 h-4" />
+          Batch Invoices & Receipts → CSV / JSON
+        </button>
+      </div>
+
+      {ocrMode === "invoices" ? (
+        <div className="space-y-4">
+          <DropzoneCard
+            onFilesAccepted={(files) => void runBatchInvoiceExtract(files)}
+            multiple
+            compact={invoiceRecords.length > 0}
+            accent="cyan"
+            accept={{
+              "application/pdf": [".pdf"],
+              "image/png": [".png"],
+              "image/jpeg": [".jpg", ".jpeg"],
+              "image/webp": [".webp"],
+            }}
+            title="Drop batch invoices, receipts, or statements (PDF or photos)"
+            subtitle="Extracts Vendor, Invoice #, Dates, Currency, Subtotal, Tax/GST, Tax ID, and Total locally into CSV or JSON"
+            formatBadges={["PDF", "PNG", "JPG", "WEBP"]}
+          />
+
+          {isRunning && (
+            <div className="bg-[#060606] border border-cyan-400/40 rounded-2xl p-4 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-white flex items-center gap-2">
+                  <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+                  {stageText}
+                </span>
+                <span className="font-mono text-cyan-300">{progressPct}%</span>
+              </div>
+              <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-cyan-400 transition-all"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {invoiceRecords.length > 0 && (
+            <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white">
+                  {invoiceRecords.length} Extracted Document(s)
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const csv = invoicesToCsv(invoiceRecords);
+                      triggerDownload(
+                        new Blob([csv], { type: "text/csv;charset=utf-8" }),
+                        "zero-frames-invoices.csv"
+                      );
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 inline-flex items-center gap-1.5"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Export Excel CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const json = JSON.stringify(invoiceRecords, null, 2);
+                      triggerDownload(
+                        new Blob([json], { type: "application/json" }),
+                        "zero-frames-invoices.json"
+                      );
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white text-black hover:bg-cyan-300 inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceRecords([])}
+                    className="px-3 py-1.5 rounded-xl text-xs bg-white/5 border border-white/15 text-white/75 hover:text-white inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-white/10 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-black text-white/60 font-mono uppercase">
+                    <tr>
+                      <th className="px-3 py-2">File</th>
+                      <th className="px-3 py-2">Vendor</th>
+                      <th className="px-3 py-2">Invoice #</th>
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2">Subtotal</th>
+                      <th className="px-3 py-2">Tax</th>
+                      <th className="px-3 py-2">Total</th>
+                      <th className="px-3 py-2">Tax ID</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/10 bg-[#060606]">
+                    {invoiceRecords.map((rec, idx) => (
+                      <tr key={`${rec.filename}-${idx}`} className="text-white/85">
+                        <td className="px-3 py-2 font-mono max-w-[140px] truncate">
+                          {rec.filename}
+                        </td>
+                        <td className="px-3 py-2">{rec.vendor || "—"}</td>
+                        <td className="px-3 py-2 font-mono text-cyan-300">
+                          {rec.invoiceNumber || "—"}
+                        </td>
+                        <td className="px-3 py-2 font-mono">{rec.date || "—"}</td>
+                        <td className="px-3 py-2 font-mono">{rec.subtotal || "—"}</td>
+                        <td className="px-3 py-2 font-mono">{rec.tax || "—"}</td>
+                        <td className="px-3 py-2 font-mono font-semibold text-white">
+                          {rec.currency} {rec.total || "—"}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-white/65">
+                          {rec.taxId || "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
@@ -432,6 +680,8 @@ export function OcrModule() {
           )
         )}
       </div>
+    </div>
+      )}
     </div>
   );
 }

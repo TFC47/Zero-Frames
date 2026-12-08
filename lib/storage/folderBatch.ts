@@ -98,6 +98,87 @@ export async function pickOutputFolder(): Promise<FileSystemDirectoryHandle> {
 }
 
 /**
+ * Universal folder picker working across Chromium, Safari, and Firefox (Remedy #4).
+ * Uses File System Access API when available, falling back to `<input webkitdirectory>`.
+ */
+export async function pickInputFolderFilesUniversal(options?: {
+  allowedExtensions?: string[];
+  recursive?: boolean;
+  maxFiles?: number;
+}): Promise<{
+  directoryName: string;
+  files: File[];
+} | null> {
+  if (isFolderBatchSupported()) {
+    return pickInputFolderFiles(options);
+  }
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  const allowed = normalizeExtensions(options?.allowedExtensions);
+  const recursive = options?.recursive ?? false;
+  const maxFiles = options?.maxFiles ?? 500;
+
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.setAttribute("webkitdirectory", "");
+    input.setAttribute("directory", "");
+    input.style.display = "none";
+
+    const cleanup = () => {
+      input.remove();
+    };
+
+    input.addEventListener("change", () => {
+      const list = input.files ? Array.from(input.files) : [];
+      cleanup();
+      if (list.length === 0) {
+        resolve(null);
+        return;
+      }
+
+      const firstRel =
+        (list[0] as File & { webkitRelativePath?: string }).webkitRelativePath || "";
+      const rootName = firstRel.includes("/") ? firstRel.split("/")[0] : "Selected Folder";
+      const collected: File[] = [];
+
+      for (const file of list) {
+        if (collected.length >= maxFiles) break;
+        const rel =
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+          file.name;
+        const parts = rel.split("/").slice(1);
+        if (!recursive && parts.length > 1) continue;
+        if (!matchesExtension(file.name, allowed)) continue;
+
+        const outName = parts.length > 1 ? parts.join("_") : file.name;
+        collected.push(
+          outName !== file.name
+            ? new File([file], outName, {
+                type: file.type,
+                lastModified: file.lastModified,
+              })
+            : file
+        );
+      }
+
+      resolve({ directoryName: rootName, files: collected });
+    });
+
+    input.addEventListener("cancel", () => {
+      cleanup();
+      resolve(null);
+    });
+
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+/**
  * Writes a Blob/Uint8Array directly into a chosen FileSystemDirectoryHandle.
  */
 export async function writeBlobToFolder(

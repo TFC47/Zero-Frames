@@ -10,13 +10,16 @@ import {
 } from "./convertImageClient";
 
 export type UpscaleFactor = 2 | 4;
+export type UpscaleEngineMode = "fast" | "detail-tiled";
 
 export interface UpscaleOptions {
   factor: UpscaleFactor;
+  mode?: UpscaleEngineMode;
   sharpenAmount?: number; // 0..1 (default 0.48)
   denoiseStrength?: number; // 0..1 (default 0.25)
   targetFormat?: ClientTargetImageFormat;
   quality?: number; // 0.1..1
+  onProgress?: (pct: number) => void;
 }
 
 export interface UpscaleResult {
@@ -147,6 +150,143 @@ export function applyEdgePreservingSharpen(
   return out;
 }
 
+/**
+ * 256x256 Overlapping Tile Detail-Recovery Super-Resolution (Remedy #9).
+ * Processes huge photos in bounded RAM tiles with bilinear resampling, Sobel-guided
+ * directional edge crispening, and smooth overlap feathering.
+ */
+export function upscaleRgbaTiledDetail(
+  srcRgba: Uint8ClampedArray,
+  srcW: number,
+  srcH: number,
+  factor: UpscaleFactor,
+  options?: {
+    sharpenAmount?: number;
+    denoiseStrength?: number;
+    tileSize?: number;
+    onProgress?: (pct: number) => void;
+  }
+): { rgba: Uint8ClampedArray; width: number; height: number } {
+  const dstW = Math.max(1, Math.round(srcW * factor));
+  const dstH = Math.max(1, Math.round(srcH * factor));
+  const dstRgba = new Uint8ClampedArray(dstW * dstH * 4);
+  const weightMap = new Float32Array(dstW * dstH);
+  const accumRgba = new Float32Array(dstW * dstH * 4);
+
+  const tileSize = Math.max(64, Math.min(512, options?.tileSize ?? 256));
+  const overlap = 16;
+  const step = Math.max(32, tileSize - overlap * 2);
+
+  const xs: number[] = [];
+  for (let x = 0; x < srcW; x += step) {
+    xs.push(x);
+    if (x + tileSize >= srcW) break;
+  }
+  const ys: number[] = [];
+  for (let y = 0; y < srcH; y += step) {
+    ys.push(y);
+    if (y + tileSize >= srcH) break;
+  }
+
+  const totalTiles = Math.max(1, xs.length * ys.length);
+  let tileCount = 0;
+
+  for (const ty of ys) {
+    const sy0 = ty;
+    const sy1 = Math.min(srcH, sy0 + tileSize);
+    const sTileH = sy1 - sy0;
+
+    for (const tx of xs) {
+      const sx0 = tx;
+      const sx1 = Math.min(srcW, sx0 + tileSize);
+      const sTileW = sx1 - sx0;
+
+      const dTileW = Math.max(1, Math.round(sTileW * factor));
+      const dTileH = Math.max(1, Math.round(sTileH * factor));
+      const dRaw = new Uint8ClampedArray(dTileW * dTileH * 4);
+
+      // Bilinear sample local source tile into dTileW x dTileH
+      for (let dy = 0; dy < dTileH; dy++) {
+        const fy = Math.min(sTileH - 1, Math.max(0, (dy + 0.5) / factor - 0.5));
+        const y0 = Math.floor(fy);
+        const y1 = Math.min(sTileH - 1, y0 + 1);
+        const wy = fy - y0;
+        for (let dx = 0; dx < dTileW; dx++) {
+          const fx = Math.min(sTileW - 1, Math.max(0, (dx + 0.5) / factor - 0.5));
+          const x0 = Math.floor(fx);
+          const x1 = Math.min(sTileW - 1, x0 + 1);
+          const wx = fx - x0;
+
+          const i00 = ((sy0 + y0) * srcW + (sx0 + x0)) * 4;
+          const i10 = ((sy0 + y0) * srcW + (sx0 + x1)) * 4;
+          const i01 = ((sy0 + y1) * srcW + (sx0 + x0)) * 4;
+          const i11 = ((sy0 + y1) * srcW + (sx0 + x1)) * 4;
+          const dIdx = (dy * dTileW + dx) * 4;
+
+          for (let c = 0; c < 4; c++) {
+            const top = srcRgba[i00 + c] * (1 - wx) + srcRgba[i10 + c] * wx;
+            const bot = srcRgba[i01 + c] * (1 - wx) + srcRgba[i11 + c] * wx;
+            dRaw[dIdx + c] = clampByte(top * (1 - wy) + bot * wy);
+          }
+        }
+      }
+
+      // Edge-preserving directional boost inside tile
+      const refinedTile = applyEdgePreservingSharpen(dRaw, dTileW, dTileH, {
+        sharpenAmount: Math.min(1, (options?.sharpenAmount ?? 0.55) * 1.15),
+        denoiseStrength: options?.denoiseStrength ?? 0.25,
+      });
+
+      const dxStart = Math.round(sx0 * factor);
+      const dyStart = Math.round(sy0 * factor);
+      const dOverlap = overlap * factor;
+
+      for (let dy = 0; dy < dTileH && dyStart + dy < dstH; dy++) {
+        const edgeY = Math.min(
+          sy0 === 0 ? dOverlap : dy + 1,
+          sy1 >= srcH ? dOverlap : dTileH - dy
+        );
+        const fyWeight = Math.min(1, edgeY / Math.max(1, dOverlap));
+        const globalY = dyStart + dy;
+
+        for (let dx = 0; dx < dTileW && dxStart + dx < dstW; dx++) {
+          const edgeX = Math.min(
+            sx0 === 0 ? dOverlap : dx + 1,
+            sx1 >= srcW ? dOverlap : dTileW - dx
+          );
+          const fxWeight = Math.min(1, edgeX / Math.max(1, dOverlap));
+          const w = Math.max(0.05, fxWeight * fyWeight);
+
+          const srcI = (dy * dTileW + dx) * 4;
+          const gPix = globalY * dstW + (dxStart + dx);
+          const gI = gPix * 4;
+
+          accumRgba[gI] += refinedTile[srcI] * w;
+          accumRgba[gI + 1] += refinedTile[srcI + 1] * w;
+          accumRgba[gI + 2] += refinedTile[srcI + 2] * w;
+          accumRgba[gI + 3] += refinedTile[srcI + 3] * w;
+          weightMap[gPix] += w;
+        }
+      }
+
+      tileCount += 1;
+      options?.onProgress?.(Math.round((tileCount / totalTiles) * 95));
+    }
+  }
+
+  for (let i = 0; i < dstW * dstH; i++) {
+    const w = Math.max(0.0001, weightMap[i]);
+    const idx = i * 4;
+    dstRgba[idx] = clampByte(accumRgba[idx] / w);
+    dstRgba[idx + 1] = clampByte(accumRgba[idx + 1] / w);
+    dstRgba[idx + 2] = clampByte(accumRgba[idx + 2] / w);
+    dstRgba[idx + 3] = clampByte(accumRgba[idx + 3] / w);
+  }
+
+  options?.onProgress?.(100);
+  return { rgba: dstRgba, width: dstW, height: dstH };
+}
+
 function stepResampleCanvas(
   source: HTMLCanvasElement,
   targetW: number,
@@ -209,36 +349,65 @@ export async function upscaleImageFileClient(
   const targetW = Math.max(1, Math.round(rawW * scaleClamp));
   const targetH = Math.max(1, Math.round(rawH * scaleClamp));
 
-  const upscaledCanvas = stepResampleCanvas(decoded.canvas, targetW, targetH);
-  const ctx = upscaledCanvas.getContext("2d");
-  if (!ctx) {
-    throw new Error("Canvas 2D context unavailable after upscaling.");
+  let outCanvas: HTMLCanvasElement;
+  if (options.mode === "detail-tiled") {
+    const srcCtx = decoded.canvas.getContext("2d");
+    if (!srcCtx) throw new Error("Canvas 2D context unavailable.");
+    const srcData = srcCtx.getImageData(0, 0, decoded.width, decoded.height).data;
+    const effectiveFactor: UpscaleFactor = scaleClamp < 0.75 ? 2 : options.factor;
+    const tiled = upscaleRgbaTiledDetail(
+      srcData,
+      decoded.width,
+      decoded.height,
+      effectiveFactor,
+      {
+        sharpenAmount: options.sharpenAmount,
+        denoiseStrength: options.denoiseStrength,
+        onProgress: options.onProgress,
+      }
+    );
+    outCanvas = document.createElement("canvas");
+    outCanvas.width = tiled.width;
+    outCanvas.height = tiled.height;
+    outCanvas
+      .getContext("2d")!
+      .putImageData(
+        new ImageData(new Uint8ClampedArray(tiled.rgba), tiled.width, tiled.height),
+        0,
+        0
+      );
+  } else {
+    options.onProgress?.(35);
+    outCanvas = stepResampleCanvas(decoded.canvas, targetW, targetH);
+    const ctx = outCanvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Canvas 2D context unavailable after upscaling.");
+    }
+    const imgData = ctx.getImageData(0, 0, targetW, targetH);
+    const refined = applyEdgePreservingSharpen(imgData.data, targetW, targetH, {
+      sharpenAmount: options.sharpenAmount,
+      denoiseStrength: options.denoiseStrength,
+    });
+    ctx.putImageData(
+      new ImageData(new Uint8ClampedArray(refined), targetW, targetH),
+      0,
+      0
+    );
+    options.onProgress?.(100);
   }
-
-  const imgData = ctx.getImageData(0, 0, targetW, targetH);
-  const refined = applyEdgePreservingSharpen(imgData.data, targetW, targetH, {
-    sharpenAmount: options.sharpenAmount,
-    denoiseStrength: options.denoiseStrength,
-  });
-  const outImgData = new ImageData(
-    new Uint8ClampedArray(refined),
-    targetW,
-    targetH
-  );
-  ctx.putImageData(outImgData, 0, 0);
 
   const fmtKey = options.targetFormat ?? "png";
   const fmtInfo = MIME_BY_FORMAT[fmtKey] ?? MIME_BY_FORMAT.png;
   const quality = Math.max(0.1, Math.min(1, options.quality ?? 0.94));
-  const blob = await canvasToBlob(upscaledCanvas, fmtInfo.mime, quality);
+  const blob = await canvasToBlob(outCanvas, fmtInfo.mime, quality);
 
   return {
     blob,
     previewBlob: blob,
     originalWidth: decoded.width,
     originalHeight: decoded.height,
-    width: targetW,
-    height: targetH,
+    width: outCanvas.width,
+    height: outCanvas.height,
     extension: fmtInfo.ext,
   };
 }

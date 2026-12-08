@@ -3,11 +3,13 @@
 import React from "react";
 import { ArrowDown, ArrowUpRight, Code2, Github, ShieldCheck } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
+import type { SeoToolEntry } from "@/lib/seo/toolLandingCatalog";
 
 export interface HeroSectionProps {
   tools: ToolNavMeta[];
   activeTool: StudioToolId;
   toolIcons: Record<StudioToolId, React.ComponentType<{ className?: string }>>;
+  seoEntry?: SeoToolEntry;
   onSelectToolAndScroll: (tool: StudioToolId) => void;
 }
 
@@ -15,6 +17,7 @@ export function HeroSection({
   tools,
   activeTool,
   toolIcons,
+  seoEntry,
   onSelectToolAndScroll,
 }: HeroSectionProps) {
   const scrollToWorkspace = () => {
@@ -52,22 +55,38 @@ export function HeroSection({
 
           {/* Headline */}
           <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white leading-[1.12]">
-            All-in-One Open-Source{" "}
-            <span className="text-cyan-400">Media & Document</span> Toolkit
+            {seoEntry ? (
+              seoEntry.h1
+            ) : (
+              <>
+                All-in-One Open-Source{" "}
+                <span className="text-cyan-400">Media &amp; Document</span>{" "}
+                Toolkit
+              </>
+            )}
           </h1>
 
           {/* Subtitle */}
           <p className="text-sm sm:text-base text-white/70 max-w-2xl leading-relaxed">
-            Convert &amp; upscale images, transcode &amp; trim audio/video with WebCodecs GPU, edit/diff/fill PDFs, run local OCR, bundle SVG/app icons, remove backgrounds in batches, and chain pipelines — engineered as a free community utility by{" "}
-            <a
-              href="https://nxt-apex.vercel.app"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-cyan-300 underline decoration-cyan-400/40 underline-offset-4 hover:text-white"
-            >
-              Nxt Apex
-            </a>
-            .
+            {seoEntry ? (
+              seoEntry.description
+            ) : (
+              <>
+                Convert &amp; upscale images, transcode &amp; trim audio/video
+                with WebCodecs GPU, edit/diff/redact PDFs, run invoice &amp; text
+                OCR, bundle SVG/app icons, build multi-platform launch mockups,
+                and chain pipelines — engineered as a free community utility by{" "}
+                <a
+                  href="https://nxt-apex.vercel.app"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-cyan-300 underline decoration-cyan-400/40 underline-offset-4 hover:text-white"
+                >
+                  Nxt Apex
+                </a>
+                .
+              </>
+            )}
           </p>
 
           {/* CTA Row */}
@@ -107,8 +126,8 @@ export function HeroSection({
           </div>
         </div>
 
-        {/* 9 Interactive Tool Launcher Cards (3x3 Grid) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {/* 10 Interactive Tool Launcher Cards (2x5 Balanced Grid) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {tools.map((tool) => {
             const Icon = toolIcons[tool.id];
             const isActive = tool.id === activeTool;

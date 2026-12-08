@@ -247,3 +247,25 @@ export async function normalizeImageFileForPdf(
     URL.revokeObjectURL(url);
   }
 }
+
+/**
+ * Extracts readable plain text from a single 0-based page of an open PDFDocumentProxy (#14).
+ */
+export async function extractPdfPageText(
+  doc: PDFDocumentProxy,
+  zeroBasedPageIndex: number
+): Promise<string> {
+  const page = await doc.getPage(zeroBasedPageIndex + 1);
+  const content = await page.getTextContent();
+  const chunks: string[] = [];
+  for (const item of content.items) {
+    if (typeof (item as { str?: unknown }).str === "string") {
+      const s = (item as { str: string; hasEOL?: boolean }).str;
+      chunks.push(s);
+      if ((item as { hasEOL?: boolean }).hasEOL) {
+        chunks.push("\n");
+      }
+    }
+  }
+  return chunks.join(" ").replace(/\s+\n/g, "\n").trim();
+}

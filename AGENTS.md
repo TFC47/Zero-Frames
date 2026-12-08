@@ -13,9 +13,12 @@ This document defines the architecture, design tokens, invariants, and verificat
     - `app/api/media/convert/route.ts` -> `GET` checks native `ffmpeg` availability; `POST` executes `lib/ffmpeg/serverFfmpeg.ts` with `AbortSignal` process killing.
     - `app/api/gif/frames/route.ts` -> builds multi-frame animated GIFs from mixed-size image uploads via `assembleFramesToGifServer`.
   - **Client-Side Browser Engines:**
-    - **FFmpeg WASM Fallback:** `lib/ffmpeg/wasmFfmpeg.ts` (`@ffmpeg/ffmpeg` + `/vendor/ffmpeg/ffmpeg-core.*`).
-    - **PDF Editor & PDF-to-Image Converter:** `lib/pdf/pdfEngine.ts` (`pdf-lib`) + `lib/pdf/pdfClientRenderer.ts` (`pdfjs-dist/legacy` using `/vendor/pdf.worker.min.mjs`). Always destroy `PDFDocumentProxy` instances (`proxy.destroy()`) on close, unmount, or temporary conversion completion.
-    - **AI Background Remover:** `@imgly/background-removal` (WebGPU with automatic CPU WASM fallback) + `lib/bg-remover/alphaMatting.ts` (`O(N)` Guided Image Filter, edge shift, feathering, decontamination, soft brush).
+    - **FFmpeg WASM Fallback & WebCodecs GPU:** `lib/ffmpeg/wasmFfmpeg.ts` (`@ffmpeg/ffmpeg` + `/vendor/ffmpeg/ffmpeg-core.*`) and `lib/media/webcodecsTranscoder.ts` (WebCodecs capability probing + hardware encode), plus `lib/storage/opfsScratch.ts` (OPFS multi-GB staging) and `lib/storage/folderBatch.ts` (File System Access API).
+    - **Image Upscaler & Target Budgets:** `lib/image/upscalerClient.ts` (`2×/4×` edge-preserving super-resolution) and `lib/image/targetSizeSolver.ts` (`solveTargetByteBudget`).
+    - **PDF Editor, AcroForm, Diff & PDF-to-Image:** `lib/pdf/pdfEngine.ts` (`pdf-lib`, AcroForm fields, Searchable OCR PDFs), `lib/pdf/pdfDiff.ts` (visual pixel + word diff), and `lib/pdf/pdfClientRenderer.ts` (`pdfjs-dist/legacy` using `/vendor/pdf.worker.min.mjs`). Always destroy `PDFDocumentProxy` instances (`disposePdfDocumentProxy(proxy)`) on close, unmount, or temporary conversion completion.
+    - **AI Background Remover:** `@imgly/background-removal` (WebGPU with automatic CPU WASM fallback) + `lib/bg-remover/alphaMatting.ts` (`O(N)` Guided Image Filter, `computeAlphaBoundingBox`, edge shift, feathering, decontamination, soft brush).
+    - **Local OCR, SVG/Icon Bundle & Pipelines:** `tesseract.js` (`OcrModule.tsx` — dynamically imported client-side only), `lib/svg/svgOptimizer.ts` (`SvgIconModule.tsx`), and `lib/pipeline/pipelineEngine.ts` (`PipelineModule.tsx`).
+    - **Offline PWA & Share Target:** `public/manifest.webmanifest`, `public/sw.js`, and `components/pwa/PwaRegister.tsx`.
 - **COOP / COEP Headers (`next.config.ts`):**
   - Uses `Cross-Origin-Embedder-Policy: credentialless` and `Cross-Origin-Opener-Policy: same-origin` so `SharedArrayBuffer` works for `@ffmpeg/ffmpeg` while ONNX/WASM assets still load cleanly. Do not tighten COEP to `require-corp` unless all cross-origin assets send CORP headers.
   - `serverExternalPackages: ["sharp", "heic-convert"]` must remain in `next.config.ts`.

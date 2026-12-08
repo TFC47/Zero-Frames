@@ -17,24 +17,311 @@ import {
   Sliders,
   ZoomIn,
   ZoomOut,
+  Layers,
+  Play,
+  Archive,
+  Box,
 } from "lucide-react";
 import {
   applyBrushSegmentToAlpha,
   buildForegroundRgba,
+  computeAlphaBoundingBox,
   refineAlphaMask,
 } from "@/lib/bg-remover/alphaMatting";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
+import { QueueItemCard } from "@/components/shared/QueueItemCard";
 import { BeforeAfterSlider } from "@/components/shared/BeforeAfterSlider";
 import { useObjectUrls } from "@/lib/memory/objectUrlManager";
+import type { QueueItem } from "@/types/studio";
+import { createBatchZip } from "@/lib/zip/batchZip";
 import {
   formatBytes,
+  getFileExtension,
   replaceExtension,
   triggerDownload,
+  uid,
 } from "@/lib/utils/formatters";
 
 type AiModelChoice = "isnet_fp16" | "isnet" | "isnet_quint8";
 type ViewMode = "brush" | "split" | "matte";
 type BgMode = "transparent" | "color" | "blur" | "image";
+type EcomFrameAspect = "original" | "1:1" | "4:5" | "16:9";
+
+interface FrameComposeOptions {
+  origRgba: Uint8ClampedArray;
+  alpha: Uint8Array;
+  width: number;
+  height: number;
+  decontaminate: boolean;
+  bgMode: BgMode;
+  bgColor: string;
+  bgBlurPx: number;
+  origImageElement?: HTMLImageElement | null;
+  customBgImage?: HTMLImageElement | null;
+  frameAspect: EcomFrameAspect;
+  autoCenterSubject: boolean;
+  paddingPercent: number;
+  contactShadow: boolean;
+}
+
+/**
+ * Composites foreground cutout, optional E-Commerce auto-centered aspect framing,
+ * padding, contact shadow, and background replacement into a deterministic canvas (#7).
+ */
+function renderFramedCutoutCanvas(opts: FrameComposeOptions): HTMLCanvasElement | null {
+  const {
+    origRgba,
+    alpha,
+    width,
+    height,
+    decontaminate,
+    bgMode,
+    bgColor,
+    bgBlurPx,
+    origImageElement,
+    customBgImage,
+    frameAspect,
+    autoCenterSubject,
+    paddingPercent,
+    contactShadow,
+  } = opts;
+
+  let outW = width;
+  let outH = height;
+  if (frameAspect === "1:1") {
+    const side = Math.max(width, height);
+    outW = side;
+    outH = side;
+  } else if (frameAspect === "4:5") {
+    const baseH = Math.max(height, Math.round(width * 1.25));
+    outH = baseH;
+    outW = Math.round((baseH * 4) / 5);
+  } else if (frameAspect === "16:9") {
+    const baseW = Math.max(width, Math.round((height * 16) / 9));
+    outW = baseW;
+    outH = Math.round((baseW * 9) / 16);
+  }
+
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const ctx = outCanvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, outW, outH);
+
+  if (bgMode === "color") {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, outW, outH);
+  } else if (bgMode === "blur" && origImageElement) {
+    ctx.save();
+    ctx.filter = `blur(${bgBlurPx}px)`;
+    const scale = Math.max(outW / width, outH / height) * 1.08;
+    const bw = width * scale;
+    const bh = height * scale;
+    ctx.drawImage(origImageElement, (outW - bw) / 2, (outH - bh) / 2, bw, bh);
+    ctx.restore();
+  } else if (bgMode === "image" && customBgImage) {
+    const scale = Math.max(
+      outW / customBgImage.naturalWidth,
+      outH / customBgImage.naturalHeight
+    );
+    const dw = customBgImage.naturalWidth * scale;
+    const dh = customBgImage.naturalHeight * scale;
+    ctx.drawImage(customBgImage, (outW - dw) / 2, (outH - dh) / 2, dw, dh);
+  }
+
+  const fgRgba = buildForegroundRgba(origRgba, alpha, width, height, decontaminate);
+  const fgCanvas = document.createElement("canvas");
+  fgCanvas.width = width;
+  fgCanvas.height = height;
+  fgCanvas
+    .getContext("2d")
+    ?.putImageData(new ImageData(new Uint8ClampedArray(fgRgba), width, height), 0, 0);
+
+  const needsFraming =
+    frameAspect !== "original" || autoCenterSubject || paddingPercent > 0 || contactShadow;
+
+  if (!needsFraming) {
+    ctx.drawImage(fgCanvas, 0, 0);
+    return outCanvas;
+  }
+
+  const bbox = autoCenterSubject
+    ? computeAlphaBoundingBox(new Uint8ClampedArray(alpha), width, height, 20)
+    : { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1, width, height, empty: false };
+
+  const padFrac = Math.max(0, Math.min(0.32, paddingPercent / 100));
+  const safeW = outW * (1 - padFrac * 2);
+  const safeH = outH * (1 - padFrac * 2);
+  const fitScale = Math.min(safeW / Math.max(1, bbox.width), safeH / Math.max(1, bbox.height));
+
+  const drawW = bbox.width * fitScale;
+  const drawH = bbox.height * fitScale;
+  const drawX = (outW - drawW) / 2;
+  const drawY = (outH - drawH) / 2;
+
+  if (contactShadow && !bbox.empty) {
+    ctx.save();
+    const shadowCx = drawX + drawW / 2;
+    const shadowCy = drawY + drawH - Math.max(4, drawH * 0.02);
+    const rx = Math.max(16, drawW * 0.42);
+    const ry = Math.max(6, drawH * 0.055);
+    ctx.translate(shadowCx, shadowCy);
+    ctx.scale(1, ry / rx);
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+    grad.addColorStop(0, "rgba(0, 0, 0, 0.34)");
+    grad.addColorStop(0.55, "rgba(0, 0, 0, 0.14)");
+    grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.drawImage(
+    fgCanvas,
+    bbox.minX,
+    bbox.minY,
+    bbox.width,
+    bbox.height,
+    drawX,
+    drawY,
+    drawW,
+    drawH
+  );
+
+  return outCanvas;
+}
+
+/**
+ * Decodes and segments an image File via @imgly/background-removal + alpha matting.
+ */
+async function segmentImageFileToAlpha(params: {
+  file: File;
+  model: AiModelChoice;
+  guidedRadius: number;
+  featherRadius: number;
+  edgeShift: number;
+  decontaminate: boolean;
+  onStage?: (pct: number, text: string) => void;
+}): Promise<{
+  imgEl: HTMLImageElement;
+  width: number;
+  height: number;
+  origRgba: Uint8ClampedArray;
+  rawAlpha: Uint8Array;
+  refinedAlpha: Uint8Array;
+}> {
+  const { file, model, guidedRadius, featherRadius, edgeShift, decontaminate, onStage } =
+    params;
+  onStage?.(8, "Decoding image dimensions...");
+
+  const imgUrl = URL.createObjectURL(file);
+  const imgEl = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new window.Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("Could not decode source image"));
+    el.src = imgUrl;
+  }).finally(() => URL.revokeObjectURL(imgUrl));
+
+  const isMobileDevice =
+    typeof window !== "undefined" &&
+    (window.innerWidth < 1024 || window.matchMedia("(pointer: coarse)").matches);
+  const maxDim = isMobileDevice ? 1800 : 3072;
+  const rawW = imgEl.naturalWidth || 1;
+  const rawH = imgEl.naturalHeight || 1;
+  const downScale = Math.max(rawW, rawH) > maxDim ? maxDim / Math.max(rawW, rawH) : 1;
+  const w = Math.max(1, Math.round(rawW * downScale));
+  const h = Math.max(1, Math.round(rawH * downScale));
+
+  const srcCanvas = document.createElement("canvas");
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  const srcCtx = srcCanvas.getContext("2d")!;
+  srcCtx.imageSmoothingEnabled = true;
+  srcCtx.imageSmoothingQuality = "high";
+  srcCtx.drawImage(imgEl, 0, 0, w, h);
+  const origData = new Uint8ClampedArray(srcCtx.getImageData(0, 0, w, h).data);
+
+  let inputBlobForAi: Blob = file;
+  if (downScale < 1) {
+    const scaledBlob = await new Promise<Blob | null>((res) =>
+      srcCanvas.toBlob((b) => res(b), "image/png")
+    );
+    if (scaledBlob) inputBlobForAi = scaledBlob;
+  }
+
+  const { removeBackground } = await import("@imgly/background-removal");
+
+  const progressCb = (key: string, current: number, total: number) => {
+    const ratio = total > 0 ? Math.min(1, current / total) : 0.5;
+    if (key.includes("fetch")) {
+      onStage?.(Math.round(12 + ratio * 44), `Loading AI weights (${key.split("/").pop()})...`);
+    } else {
+      onStage?.(Math.round(58 + ratio * 30), "Segmenting foreground silhouette & fine edges...");
+    }
+  };
+
+  let resultBlob: Blob;
+  if (isMobileDevice) {
+    resultBlob = await removeBackground(inputBlobForAi, {
+      model,
+      device: "cpu",
+      output: { format: "image/png", quality: 1 },
+      progress: progressCb,
+    });
+  } else {
+    try {
+      resultBlob = await removeBackground(inputBlobForAi, {
+        model,
+        device: "gpu",
+        output: { format: "image/png", quality: 1 },
+        progress: progressCb,
+      });
+    } catch {
+      resultBlob = await removeBackground(inputBlobForAi, {
+        model,
+        device: "cpu",
+        output: { format: "image/png", quality: 1 },
+        progress: progressCb,
+      });
+    }
+  }
+
+  onStage?.(92, "Refining edges & halo decontamination...");
+
+  const maskUrl = URL.createObjectURL(resultBlob);
+  const maskImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new window.Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("Mask decode failed"));
+    el.src = maskUrl;
+  }).finally(() => URL.revokeObjectURL(maskUrl));
+
+  const maskCanvas = document.createElement("canvas");
+  maskCanvas.width = w;
+  maskCanvas.height = h;
+  const maskCtx = maskCanvas.getContext("2d")!;
+  maskCtx.drawImage(maskImg, 0, 0, w, h);
+  const maskRgba = maskCtx.getImageData(0, 0, w, h).data;
+
+  const rawAlpha = new Uint8Array(w * h);
+  for (let i = 0; i < rawAlpha.length; i++) {
+    rawAlpha[i] = maskRgba[i * 4 + 3];
+  }
+
+  const refinedAlpha = refineAlphaMask(origData, rawAlpha, w, h, {
+    guidedRadius,
+    featherRadius,
+    edgeShift,
+    decontaminate,
+  });
+
+  onStage?.(100, "Complete");
+  return { imgEl, width: w, height: h, origRgba: origData, rawAlpha, refinedAlpha };
+}
 
 const BACKDROP_SWATCHES = [
   "#ffffff",
@@ -95,11 +382,24 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
     null
   );
 
-  // Background Replacement state
+  // Background Replacement state + E-Commerce Framing (#7)
   const [bgMode, setBgMode] = useState<BgMode>("transparent");
   const [bgColor, setBgColor] = useState<string>("#ffffff");
   const [bgBlurPx, setBgBlurPx] = useState<number>(14);
   const [customBgUrl, setCustomBgUrl] = useState<string | null>(null);
+  const [frameAspect, setFrameAspect] = useState<EcomFrameAspect>("original");
+  const [autoCenterSubject, setAutoCenterSubject] = useState<boolean>(false);
+  const [paddingPercent, setPaddingPercent] = useState<number>(0);
+  const [contactShadow, setContactShadow] = useState<boolean>(false);
+
+  // Batch AI Cutout Queue Mode (#7)
+  const [workflowMode, setWorkflowMode] = useState<"interactive" | "batch">(
+    "interactive"
+  );
+  const [batchItems, setBatchItems] = useState<QueueItem[]>([]);
+  const [isBatchRunning, setIsBatchRunning] = useState<boolean>(false);
+  const [isZipping, setIsZipping] = useState<boolean>(false);
+  const batchCancelledRef = useRef<boolean>(false);
 
   // Composited canvas & split-slider snapshot URL
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -128,64 +428,34 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
       return null;
     }
 
-    const outCanvas = document.createElement("canvas");
-    outCanvas.width = imgWidth;
-    outCanvas.height = imgHeight;
-    const ctx = outCanvas.getContext("2d");
-    if (!ctx) return null;
-
-    ctx.clearRect(0, 0, imgWidth, imgHeight);
-
-    if (bgMode === "color") {
-      ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, imgWidth, imgHeight);
-    } else if (bgMode === "blur" && origImageElementRef.current) {
-      ctx.save();
-      ctx.filter = `blur(${bgBlurPx}px)`;
-      const padX = imgWidth * 0.04;
-      const padY = imgHeight * 0.04;
-      ctx.drawImage(
-        origImageElementRef.current,
-        -padX,
-        -padY,
-        imgWidth + padX * 2,
-        imgHeight + padY * 2
-      );
-      ctx.restore();
-    } else if (bgMode === "image" && customBgImageRef.current) {
-      const bgImg = customBgImageRef.current;
-      const scale = Math.max(
-        imgWidth / bgImg.naturalWidth,
-        imgHeight / bgImg.naturalHeight
-      );
-      const dw = bgImg.naturalWidth * scale;
-      const dh = bgImg.naturalHeight * scale;
-      const dx = (imgWidth - dw) / 2;
-      const dy = (imgHeight - dh) / 2;
-      ctx.drawImage(bgImg, dx, dy, dw, dh);
-    }
-
-    const fgRgba = buildForegroundRgba(
+    return renderFramedCutoutCanvas({
       origRgba,
       alpha,
-      imgWidth,
-      imgHeight,
-      decontaminate
-    );
-    const fgCanvas = document.createElement("canvas");
-    fgCanvas.width = imgWidth;
-    fgCanvas.height = imgHeight;
-    fgCanvas
-      .getContext("2d")
-      ?.putImageData(
-        new ImageData(new Uint8ClampedArray(fgRgba), imgWidth, imgHeight),
-        0,
-        0
-      );
-
-    ctx.drawImage(fgCanvas, 0, 0);
-    return outCanvas;
-  }, [bgBlurPx, bgColor, bgMode, decontaminate, imgHeight, imgWidth]);
+      width: imgWidth,
+      height: imgHeight,
+      decontaminate,
+      bgMode,
+      bgColor,
+      bgBlurPx,
+      origImageElement: origImageElementRef.current,
+      customBgImage: customBgImageRef.current,
+      frameAspect,
+      autoCenterSubject,
+      paddingPercent,
+      contactShadow,
+    });
+  }, [
+    autoCenterSubject,
+    bgBlurPx,
+    bgColor,
+    bgMode,
+    contactShadow,
+    decontaminate,
+    frameAspect,
+    imgHeight,
+    imgWidth,
+    paddingPercent,
+  ]);
 
   /**
    * Updates the interactive display canvas (or X-Ray Matte) AND refreshes the
@@ -268,123 +538,25 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
       setStageText("Initializing ISNet segmentation engine...");
 
       try {
-        const imgUrl = URL.createObjectURL(fileToProcess);
-        const imgEl = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new window.Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error("Could not decode source image"));
-          el.src = imgUrl;
-        }).finally(() => URL.revokeObjectURL(imgUrl));
-
-        origImageElementRef.current = imgEl;
-        const isMobileDevice =
-          typeof window !== "undefined" &&
-          (window.innerWidth < 1024 ||
-            window.matchMedia("(pointer: coarse)").matches);
-        const maxDim = isMobileDevice ? 1800 : 3072;
-        const rawW = imgEl.naturalWidth || 1;
-        const rawH = imgEl.naturalHeight || 1;
-        const downScale =
-          Math.max(rawW, rawH) > maxDim
-            ? maxDim / Math.max(rawW, rawH)
-            : 1;
-        const w = Math.max(1, Math.round(rawW * downScale));
-        const h = Math.max(1, Math.round(rawH * downScale));
-        setImgWidth(w);
-        setImgHeight(h);
-
-        const srcCanvas = document.createElement("canvas");
-        srcCanvas.width = w;
-        srcCanvas.height = h;
-        const srcCtx = srcCanvas.getContext("2d")!;
-        srcCtx.imageSmoothingEnabled = true;
-        srcCtx.imageSmoothingQuality = "high";
-        srcCtx.drawImage(imgEl, 0, 0, w, h);
-        const origData = srcCtx.getImageData(0, 0, w, h).data;
-        origRgbaRef.current = new Uint8ClampedArray(origData);
-
-        let inputBlobForAi: Blob = fileToProcess;
-        if (downScale < 1) {
-          const scaledBlob = await new Promise<Blob | null>((res) =>
-            srcCanvas.toBlob((b) => res(b), "image/png")
-          );
-          if (scaledBlob) inputBlobForAi = scaledBlob;
-        }
-
-        const { removeBackground } = await import("@imgly/background-removal");
-
-        const progressCb = (key: string, current: number, total: number) => {
-          const ratio = total > 0 ? Math.min(1, current / total) : 0.5;
-          if (key.includes("fetch")) {
-            setStageText(`Loading AI weights (${key.split("/").pop()})...`);
-            setStagePct(Math.round(10 + ratio * 45));
-          } else {
-            setStageText("Segmenting foreground silhouette & fine edges...");
-            setStagePct(Math.round(58 + ratio * 30));
-          }
-        };
-
-        let resultBlob: Blob;
-        if (isMobileDevice) {
-          resultBlob = await removeBackground(inputBlobForAi, {
-            model,
-            device: "cpu",
-            output: { format: "image/png", quality: 1 },
-            progress: progressCb,
-          });
-        } else {
-          try {
-            resultBlob = await removeBackground(inputBlobForAi, {
-              model,
-              device: "gpu",
-              output: { format: "image/png", quality: 1 },
-              progress: progressCb,
-            });
-          } catch {
-            resultBlob = await removeBackground(inputBlobForAi, {
-              model,
-              device: "cpu",
-              output: { format: "image/png", quality: 1 },
-              progress: progressCb,
-            });
-          }
-        }
-
-        setStageText(
-          "Applying Edge-Guided Alpha Matting & Halo Decontamination..."
-        );
-        setStagePct(92);
-
-        const maskUrl = URL.createObjectURL(resultBlob);
-        const maskImg = await new Promise<HTMLImageElement>(
-          (resolve, reject) => {
-            const el = new window.Image();
-            el.onload = () => resolve(el);
-            el.onerror = () => reject(new Error("Mask decode failed"));
-            el.src = maskUrl;
-          }
-        ).finally(() => URL.revokeObjectURL(maskUrl));
-
-        const maskCanvas = document.createElement("canvas");
-        maskCanvas.width = w;
-        maskCanvas.height = h;
-        const maskCtx = maskCanvas.getContext("2d")!;
-        maskCtx.drawImage(maskImg, 0, 0, w, h);
-        const maskRgba = maskCtx.getImageData(0, 0, w, h).data;
-
-        const rawAlpha = new Uint8Array(w * h);
-        for (let i = 0; i < rawAlpha.length; i++) {
-          rawAlpha[i] = maskRgba[i * 4 + 3];
-        }
-        rawAiAlphaRef.current = rawAlpha;
-
-        const refined = refineAlphaMask(origData, rawAlpha, w, h, {
+        const res = await segmentImageFileToAlpha({
+          file: fileToProcess,
+          model,
           guidedRadius,
           featherRadius,
           edgeShift,
           decontaminate,
+          onStage: (pct, text) => {
+            setStagePct(pct);
+            setStageText(text);
+          },
         });
-        workingAlphaRef.current = refined;
+
+        origImageElementRef.current = res.imgEl;
+        setImgWidth(res.width);
+        setImgHeight(res.height);
+        origRgbaRef.current = res.origRgba;
+        rawAiAlphaRef.current = res.rawAlpha;
+        workingAlphaRef.current = res.refinedAlpha;
         undoStackRef.current = [];
         redoStackRef.current = [];
         syncHistoryCounts();
@@ -404,9 +576,180 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
     [decontaminate, edgeShift, featherRadius, guidedRadius]
   );
 
+  const enqueueBatchFiles = useCallback(
+    (files: File[]) => {
+      const added: QueueItem[] = files.map((file) => ({
+        id: uid("bg"),
+        file,
+        inputUrl: createUrl(file),
+        inputSize: file.size,
+        sourceFormat: (getFileExtension(file.name) || "IMG").toUpperCase(),
+        targetFormat: exportFormat.toUpperCase(),
+        status: "queued",
+        progress: 0,
+      }));
+      setBatchItems((prev) => [...prev, ...added]);
+    },
+    [createUrl, exportFormat]
+  );
+
+  const applyEcommerceWhitePreset = () => {
+    setBgMode("color");
+    setBgColor("#ffffff");
+    setFrameAspect("1:1");
+    setAutoCenterSubject(true);
+    setPaddingPercent(10);
+    setContactShadow(true);
+  };
+
+  const processBatchItem = useCallback(
+    async (item: QueueItem) => {
+      setBatchItems((prev) =>
+        prev.map((it) =>
+          it.id === item.id
+            ? {
+                ...it,
+                targetFormat: exportFormat.toUpperCase(),
+                status: "processing",
+                progress: 10,
+                errorMessage: undefined,
+                statusText: "Segmenting cutout...",
+              }
+            : it
+        )
+      );
+
+      try {
+        const seg = await segmentImageFileToAlpha({
+          file: item.file,
+          model: modelChoice,
+          guidedRadius,
+          featherRadius,
+          edgeShift,
+          decontaminate,
+          onStage: (pct, text) => {
+            setBatchItems((prev) =>
+              prev.map((it) =>
+                it.id === item.id ? { ...it, progress: pct, statusText: text } : it
+              )
+            );
+          },
+        });
+
+        const canvas = renderFramedCutoutCanvas({
+          origRgba: seg.origRgba,
+          alpha: seg.refinedAlpha,
+          width: seg.width,
+          height: seg.height,
+          decontaminate,
+          bgMode: bgMode === "image" ? "transparent" : bgMode,
+          bgColor,
+          bgBlurPx,
+          origImageElement: seg.imgEl,
+          frameAspect,
+          autoCenterSubject,
+          paddingPercent,
+          contactShadow,
+        });
+        if (!canvas) throw new Error("Canvas composition failed");
+
+        const mime = exportFormat === "webp" ? "image/webp" : "image/png";
+        const outBlob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error("Cutout export failed"))),
+            mime,
+            0.95
+          );
+        });
+
+        const outUrl = createUrl(outBlob);
+        const outFilename = replaceExtension(item.file.name, exportFormat, "_cutout");
+
+        setBatchItems((prev) =>
+          prev.map((it) => {
+            if (it.id !== item.id) return it;
+            if (it.outputUrl) revokeUrl(it.outputUrl);
+            return {
+              ...it,
+              status: "completed",
+              progress: 100,
+              outputBlob: outBlob,
+              outputUrl: outUrl,
+              outputSize: outBlob.size,
+              outputFilename: outFilename,
+              statusText: `${canvas.width}×${canvas.height}px${frameAspect !== "original" ? ` • ${frameAspect}` : ""}`,
+            };
+          })
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Cutout failed";
+        setBatchItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id
+              ? { ...it, status: "error", progress: 0, errorMessage: msg }
+              : it
+          )
+        );
+      }
+    },
+    [
+      autoCenterSubject,
+      bgBlurPx,
+      bgColor,
+      bgMode,
+      contactShadow,
+      createUrl,
+      decontaminate,
+      edgeShift,
+      exportFormat,
+      featherRadius,
+      frameAspect,
+      guidedRadius,
+      modelChoice,
+      paddingPercent,
+      revokeUrl,
+    ]
+  );
+
+  const handleRunBatch = async () => {
+    const pending = batchItems.filter((it) => it.status !== "processing");
+    if (pending.length === 0) return;
+    batchCancelledRef.current = false;
+    setIsBatchRunning(true);
+    for (const item of pending) {
+      if (batchCancelledRef.current) break;
+      await processBatchItem(item);
+    }
+    setIsBatchRunning(false);
+  };
+
+  const handleDownloadBatchZip = async () => {
+    const completed = batchItems.filter((i) => i.status === "completed" && i.outputBlob);
+    if (completed.length === 0) return;
+    setIsZipping(true);
+    try {
+      const zip = await createBatchZip(
+        completed.map((it) => ({
+          filename:
+            it.outputFilename ||
+            replaceExtension(it.file.name, exportFormat, "_cutout"),
+          data: it.outputBlob!,
+        }))
+      );
+      triggerDownload(zip, `zero-frames-cutouts-${exportFormat}.zip`);
+    } finally {
+      setIsZipping(false);
+    }
+  };
+
   const handleFileAccepted = (files: File[]) => {
+    if (files.length === 0) return;
+    if (files.length > 1 || workflowMode === "batch") {
+      setWorkflowMode("batch");
+      enqueueBatchFiles(files);
+      return;
+    }
     const file = files[0];
-    if (!file) return;
     if (sourceUrl) revokeUrl(sourceUrl);
     const url = createUrl(file);
     setSourceFile(file);
@@ -580,7 +923,301 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
 
   return (
     <div className="space-y-6">
-      {!sourceFile ? (
+      {/* Workflow Mode Switcher: Interactive Touch-Up vs Batch Product Queue (#7) */}
+      <div className="bg-[#060606] border border-white/10 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 bg-black p-1 rounded-xl border border-white/15">
+          <button
+            type="button"
+            onClick={() => setWorkflowMode("interactive")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+              workflowMode === "interactive"
+                ? "bg-cyan-400 text-black"
+                : "text-white/65 hover:text-white"
+            }`}
+          >
+            <Brush className="w-3.5 h-3.5" />
+            Interactive Brush Canvas
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkflowMode("batch")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+              workflowMode === "batch"
+                ? "bg-cyan-400 text-black"
+                : "text-white/65 hover:text-white"
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Batch AI + E-Commerce Queue
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={applyEcommerceWhitePreset}
+          className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-cyan-400/40 bg-cyan-400/10 text-cyan-300 hover:bg-cyan-400/20 transition-colors inline-flex items-center gap-1.5"
+        >
+          <Box className="w-3.5 h-3.5" />
+          1-Click E-Commerce White (1:1 + Shadow)
+        </button>
+      </div>
+
+      {workflowMode === "batch" ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-1.5">
+              <Box className="w-4 h-4 text-cyan-400" />
+              E-Commerce Batch Settings
+            </h3>
+
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-white/65">
+                AI Precision
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "isnet", label: "FP32 Ultra" },
+                    { id: "isnet_fp16", label: "FP16 Default" },
+                    { id: "isnet_quint8", label: "INT8 Fast" },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setModelChoice(m.id)}
+                    className={`py-1.5 rounded-lg text-xs font-mono border ${
+                      modelChoice === m.id
+                        ? "bg-cyan-400 text-black border-cyan-400 font-semibold"
+                        : "bg-black border-white/15 text-white/65 hover:text-white"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-white/10">
+              <label className="text-xs font-medium text-white/65">
+                E-Commerce Framing Aspect
+              </label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(["original", "1:1", "4:5", "16:9"] as EcomFrameAspect[]).map(
+                  (asp) => (
+                    <button
+                      key={asp}
+                      type="button"
+                      onClick={() => setFrameAspect(asp)}
+                      className={`py-1.5 rounded-lg text-xs font-mono border ${
+                        frameAspect === asp
+                          ? "bg-cyan-400 text-black border-cyan-400 font-semibold"
+                          : "bg-black border-white/15 text-white/65 hover:text-white"
+                      }`}
+                    >
+                      {asp === "original" ? "Orig" : asp}
+                    </button>
+                  )
+                )}
+              </div>
+
+              <label className="flex items-center justify-between text-xs text-white/80 pt-1 cursor-pointer">
+                <span>Auto-Center Subject Bounding Box</span>
+                <input
+                  type="checkbox"
+                  checked={autoCenterSubject}
+                  onChange={(e) => setAutoCenterSubject(e.target.checked)}
+                  className="w-4 h-4 accent-cyan-400"
+                />
+              </label>
+
+              <label className="flex items-center justify-between text-xs text-white/80 cursor-pointer">
+                <span>Soft Product Contact Shadow</span>
+                <input
+                  type="checkbox"
+                  checked={contactShadow}
+                  onChange={(e) => setContactShadow(e.target.checked)}
+                  className="w-4 h-4 accent-cyan-400"
+                />
+              </label>
+
+              <div className="space-y-1 pt-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-white/65">Canvas Padding</span>
+                  <span className="font-mono text-cyan-300">{paddingPercent}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={25}
+                  value={paddingPercent}
+                  onChange={(e) => setPaddingPercent(Number(e.target.value))}
+                  className="w-full accent-cyan-400"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-white/10">
+              <label className="text-xs font-medium text-white/65">
+                Backdrop Fill
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "transparent", label: "Transparent" },
+                    { id: "color", label: "Solid Color" },
+                    { id: "blur", label: "Bokeh Blur" },
+                  ] as const
+                ).map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setBgMode(b.id)}
+                    className={`py-1.5 rounded-lg text-xs font-mono border ${
+                      bgMode === b.id
+                        ? "bg-cyan-400 text-black border-cyan-400 font-semibold"
+                        : "bg-black border-white/15 text-white/65 hover:text-white"
+                    }`}
+                  >
+                    {b.label}
+                  </button>
+                ))}
+              </div>
+              {bgMode === "color" && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {BACKDROP_SWATCHES.map((sw) => (
+                      <button
+                        key={sw}
+                        type="button"
+                        onClick={() => setBgColor(sw)}
+                        className={`w-5 h-5 rounded-full border-2 ${
+                          bgColor === sw ? "border-cyan-400" : "border-white/25"
+                        }`}
+                        style={{ backgroundColor: sw }}
+                      />
+                    ))}
+                  </div>
+                  <input
+                    type="color"
+                    value={bgColor}
+                    onChange={(e) => setBgColor(e.target.value)}
+                    className="w-7 h-7 rounded bg-transparent cursor-pointer"
+                  />
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleRunBatch}
+              disabled={batchItems.length === 0 || isBatchRunning}
+              className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
+            >
+              {isBatchRunning ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Processing Batch AI Cutouts...</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>Run Batch Cutout ({batchItems.length})</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="lg:col-span-8 space-y-4">
+            <DropzoneCard
+              onFilesAccepted={enqueueBatchFiles}
+              multiple
+              compact={batchItems.length > 0}
+              accent="cyan"
+              accept={{
+                "image/png": [".png"],
+                "image/jpeg": [".jpg", ".jpeg"],
+                "image/webp": [".webp"],
+                "image/avif": [".avif"],
+                "image/bmp": [".bmp"],
+              }}
+              title={
+                batchItems.length > 0
+                  ? "Drop more product photos to queue"
+                  : "Drop up to 50 product or portrait images"
+              }
+              subtitle="Runs ISNet AI segmentation + optional 1:1 / 4:5 E-Commerce framing, auto-centering, and contact shadow across your whole batch"
+              formatBadges={["PNG", "JPG", "WEBP", "AVIF", "BMP"]}
+            />
+
+            {batchItems.length > 0 && (
+              <div className="bg-[#060606] border border-white/10 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-white font-medium">
+                  Completed{" "}
+                  {batchItems.filter((i) => i.status === "completed").length}/
+                  {batchItems.length} cutouts
+                </span>
+                <div className="flex items-center gap-2">
+                  {batchItems.filter((i) => i.status === "completed").length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadBatchZip}
+                      disabled={isZipping}
+                      className="px-3.5 py-1.5 rounded-lg font-semibold bg-white text-black hover:bg-cyan-300 inline-flex items-center gap-1.5"
+                    >
+                      {isZipping ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Archive className="w-3.5 h-3.5" />
+                      )}
+                      Download ZIP
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      batchCancelledRef.current = true;
+                      batchItems.forEach((it) => {
+                        revokeUrl(it.inputUrl);
+                        revokeUrl(it.outputUrl);
+                      });
+                      setBatchItems([]);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white/5 border border-white/15 text-white/75 hover:text-white inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              {batchItems.map((item) => (
+                <QueueItemCard
+                  key={item.id}
+                  item={item}
+                  kind="image"
+                  onRemove={(id) => {
+                    setBatchItems((prev) => {
+                      const t = prev.find((x) => x.id === id);
+                      if (t) {
+                        revokeUrl(t.inputUrl);
+                        revokeUrl(t.outputUrl);
+                      }
+                      return prev.filter((x) => x.id !== id);
+                    });
+                  }}
+                  onRetry={(id) => {
+                    const found = batchItems.find((x) => x.id === id);
+                    if (found) processBatchItem(found);
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : !sourceFile ? (
         <div className="space-y-4">
           <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -623,7 +1260,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
 
           <DropzoneCard
             onFilesAccepted={handleFileAccepted}
-            multiple={false}
+            multiple
             accent="cyan"
             accept={{
               "image/png": [".png"],
@@ -632,8 +1269,8 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               "image/avif": [".avif"],
               "image/bmp": [".bmp"],
             }}
-            title="Drop any portrait, product, pet, or complex object photo"
-            subtitle="Near-100% edge precision for hair, fur & glass + interactive Restore/Erase touch-up brush"
+            title="Drop a photo or multiple product shots"
+            subtitle="Single drop launches Interactive Touch-Up Canvas; dropping multiple images auto-switches to Batch AI Queue"
             formatBadges={["PNG", "JPG", "WEBP", "AVIF", "BMP"]}
           />
         </div>
@@ -900,6 +1537,46 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
                   />
                 </label>
               )}
+
+              {/* E-Commerce Framing Presets inside Interactive Mode (#7) */}
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-white/65">E-Commerce Framing</span>
+                  <div className="flex gap-1">
+                    {(["original", "1:1", "4:5", "16:9"] as EcomFrameAspect[]).map(
+                      (asp) => (
+                        <button
+                          key={asp}
+                          type="button"
+                          onClick={() => setFrameAspect(asp)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
+                            frameAspect === asp
+                              ? "bg-cyan-400 text-black border-cyan-400 font-semibold"
+                              : "bg-black border-white/15 text-white/60 hover:text-white"
+                          }`}
+                        >
+                          {asp === "original" ? "Orig" : asp}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+                <label className="flex items-center justify-between text-xs text-white/80 cursor-pointer">
+                  <span>Auto-Center & Contact Shadow</span>
+                  <input
+                    type="checkbox"
+                    checked={autoCenterSubject && contactShadow}
+                    onChange={(e) => {
+                      setAutoCenterSubject(e.target.checked);
+                      setContactShadow(e.target.checked);
+                      if (e.target.checked && paddingPercent === 0) {
+                        setPaddingPercent(8);
+                      }
+                    }}
+                    className="w-4 h-4 accent-cyan-400 rounded"
+                  />
+                </label>
+              </div>
             </div>
 
             {/* 4. Export Cutout */}

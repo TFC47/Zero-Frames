@@ -58,7 +58,7 @@ export function HeroSection({
 
           {/* Subtitle */}
           <p className="text-sm sm:text-base text-white/70 max-w-2xl leading-relaxed">
-            Convert images, transcode audio &amp; video, craft crisp GIFs, edit &amp; sign PDFs, export PDF pages to HD images, and remove backgrounds locally — engineered as a free community utility by{" "}
+            Convert &amp; upscale images, transcode &amp; trim audio/video with WebCodecs GPU, edit/diff/fill PDFs, run local OCR, bundle SVG/app icons, remove backgrounds in batches, and chain pipelines — engineered as a free community utility by{" "}
             <a
               href="https://nxt-apex.vercel.app"
               target="_blank"
@@ -107,8 +107,8 @@ export function HeroSection({
           </div>
         </div>
 
-        {/* 6 Interactive Tool Launcher Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        {/* 9 Interactive Tool Launcher Cards (3x3 Grid) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {tools.map((tool) => {
             const Icon = toolIcons[tool.id];
             const isActive = tool.id === activeTool;

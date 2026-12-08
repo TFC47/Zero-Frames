@@ -4,6 +4,11 @@ import {
   rgb,
   StandardFonts,
   LineCapStyle,
+  PDFTextField,
+  PDFCheckBox,
+  PDFDropdown,
+  PDFRadioGroup,
+  PDFOptionList,
 } from "pdf-lib";
 
 export type PdfFontFamily = "helvetica" | "times" | "courier";
@@ -517,4 +522,231 @@ export async function replacePagesWithRasterizedBitmaps(
 
   outDoc.setProducer("Zero Frames");
   return outDoc.save({ useObjectStreams: true });
+}
+
+export type PdfFormFieldKind =
+  | "text"
+  | "checkbox"
+  | "dropdown"
+  | "radio"
+  | "optionlist"
+  | "unknown";
+
+export interface PdfFormFieldDescriptor {
+  name: string;
+  kind: PdfFormFieldKind;
+  value: string | boolean;
+  options?: string[];
+  readOnly: boolean;
+  multiline?: boolean;
+}
+
+/**
+ * Inspects an interactive AcroForm PDF and extracts fillable field metadata (#13).
+ */
+export async function extractPdfFormFields(
+  pdfBytes: Uint8Array
+): Promise<PdfFormFieldDescriptor[]> {
+  const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  let form;
+  try {
+    form = doc.getForm();
+  } catch {
+    return [];
+  }
+
+  const descriptors: PdfFormFieldDescriptor[] = [];
+  for (const field of form.getFields()) {
+    try {
+      const name = field.getName();
+      const readOnly = field.isReadOnly();
+      if (field instanceof PDFTextField) {
+        descriptors.push({
+          name,
+          kind: "text",
+          value: field.getText() ?? "",
+          readOnly,
+          multiline: field.isMultiline(),
+        });
+      } else if (field instanceof PDFCheckBox) {
+        descriptors.push({
+          name,
+          kind: "checkbox",
+          value: field.isChecked(),
+          readOnly,
+        });
+      } else if (field instanceof PDFDropdown) {
+        descriptors.push({
+          name,
+          kind: "dropdown",
+          value: field.getSelected()[0] ?? "",
+          options: field.getOptions(),
+          readOnly,
+        });
+      } else if (field instanceof PDFRadioGroup) {
+        descriptors.push({
+          name,
+          kind: "radio",
+          value: field.getSelected() ?? "",
+          options: field.getOptions(),
+          readOnly,
+        });
+      } else if (field instanceof PDFOptionList) {
+        descriptors.push({
+          name,
+          kind: "optionlist",
+          value: field.getSelected()[0] ?? "",
+          options: field.getOptions(),
+          readOnly,
+        });
+      } else {
+        descriptors.push({
+          name,
+          kind: "unknown",
+          value: "",
+          readOnly,
+        });
+      }
+    } catch {
+      // Skip malformed individual widget metadata
+    }
+  }
+  return descriptors;
+}
+
+/**
+ * Writes edited form values back into an AcroForm PDF and optionally flattens (#13).
+ */
+export async function fillPdfFormFields(
+  pdfBytes: Uint8Array,
+  values: Record<string, string | boolean>,
+  flatten = false
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const form = doc.getForm();
+  const helveticaFont = await doc.embedFont(StandardFonts.Helvetica);
+
+  for (const field of form.getFields()) {
+    const name = field.getName();
+    if (!(name in values) || field.isReadOnly()) continue;
+    const nextVal = values[name];
+
+    try {
+      if (field instanceof PDFTextField) {
+        field.setText(sanitizeWinAnsiText(String(nextVal ?? ""), helveticaFont));
+      } else if (field instanceof PDFCheckBox) {
+        if (Boolean(nextVal)) {
+          field.check();
+        } else {
+          field.uncheck();
+        }
+      } else if (field instanceof PDFDropdown) {
+        const strVal = String(nextVal ?? "");
+        if (strVal && field.getOptions().includes(strVal)) {
+          field.select(strVal);
+        } else if (!strVal) {
+          field.clear();
+        }
+      } else if (field instanceof PDFRadioGroup) {
+        const strVal = String(nextVal ?? "");
+        if (strVal && field.getOptions().includes(strVal)) {
+          field.select(strVal);
+        } else if (!strVal) {
+          field.clear();
+        }
+      } else if (field instanceof PDFOptionList) {
+        const strVal = String(nextVal ?? "");
+        if (strVal && field.getOptions().includes(strVal)) {
+          field.select(strVal);
+        }
+      }
+    } catch {
+      // Continue saving remaining valid fields
+    }
+  }
+
+  try {
+    form.updateFieldAppearances(helveticaFont);
+  } catch {
+    // Some PDFs use custom font dictionaries that already render appearances
+  }
+
+  if (flatten) {
+    form.flatten();
+  }
+
+  doc.setProducer("Zero Frames");
+  return doc.save({ useObjectStreams: true });
+}
+
+export interface OcrSearchablePageInput {
+  imageBytes: Uint8Array;
+  mimeType: "image/png" | "image/jpeg";
+  widthPx: number;
+  heightPx: number;
+  words: {
+    text: string;
+    bbox: { x0: number; y0: number; x1: number; y1: number };
+  }[];
+}
+
+/**
+ * Builds a Searchable PDF by placing invisible selectable OCR word overlays
+ * at their exact detected bounding boxes on top of each page scan (#11).
+ */
+export async function buildSearchablePdfFromOcr(
+  pages: OcrSearchablePageInput[]
+): Promise<Uint8Array> {
+  if (pages.length === 0) {
+    throw new Error("At least one OCR page is required to build a searchable PDF.");
+  }
+
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+
+  for (const pageInput of pages) {
+    const embedded =
+      pageInput.mimeType === "image/png"
+        ? await doc.embedPng(pageInput.imageBytes)
+        : await doc.embedJpg(pageInput.imageBytes);
+
+    const scaleToPt =
+      Math.max(pageInput.widthPx, pageInput.heightPx) > 1200
+        ? 842 / Math.max(pageInput.widthPx, pageInput.heightPx)
+        : 0.75;
+    const pageW = Math.max(72, pageInput.widthPx * scaleToPt);
+    const pageH = Math.max(72, pageInput.heightPx * scaleToPt);
+
+    const page = doc.addPage([pageW, pageH]);
+    page.drawImage(embedded, {
+      x: 0,
+      y: 0,
+      width: pageW,
+      height: pageH,
+    });
+
+    for (const word of pageInput.words) {
+      const clean = sanitizeWinAnsiText(word.text, font).trim();
+      if (!clean) continue;
+      const boxH = Math.max(4, (word.bbox.y1 - word.bbox.y0) * scaleToPt);
+      const fontSize = Math.max(4, Math.min(72, boxH * 0.85));
+      const x = Math.max(0, Math.min(pageW - 4, word.bbox.x0 * scaleToPt));
+      const y = Math.max(
+        0,
+        Math.min(pageH - fontSize, pageH - word.bbox.y1 * scaleToPt)
+      );
+      page.drawText(clean, {
+        x,
+        y,
+        size: fontSize,
+        font,
+        color: rgb(0, 0, 0),
+        opacity: 0,
+      });
+    }
+  }
+
+  doc.setProducer("Zero Frames");
+  doc.setSubject("OCR Searchable PDF");
+  return doc.save({ useObjectStreams: true });
 }

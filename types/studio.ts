@@ -4,7 +4,10 @@ export type StudioToolId =
   | "gif-studio"
   | "pdf-editor"
   | "pdf-to-image"
-  | "bg-remover";
+  | "bg-remover"
+  | "ocr-tool"
+  | "svg-icons"
+  | "pipelines";
 
 export type QueueStatus =
   | "queued"

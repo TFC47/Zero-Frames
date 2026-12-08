@@ -327,3 +327,62 @@ export function applyBrushSegmentToAlpha(
     }
   }
 }
+
+export interface AlphaBoundingBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+  empty: boolean;
+}
+
+/**
+ * Computes the tight non-transparent subject bounding box for E-commerce auto-centering (#7).
+ */
+export function computeAlphaBoundingBox(
+  alpha: Uint8ClampedArray,
+  width: number,
+  height: number,
+  threshold = 20
+): AlphaBoundingBox {
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      if (alpha[row + x] > threshold) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < minX || maxY < minY) {
+    return {
+      minX: 0,
+      minY: 0,
+      maxX: Math.max(0, width - 1),
+      maxY: Math.max(0, height - 1),
+      width,
+      height,
+      empty: true,
+    };
+  }
+
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1,
+    empty: false,
+  };
+}

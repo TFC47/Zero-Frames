@@ -49,7 +49,7 @@ export function FooterSection({
             </a>
           </div>
 
-          {/* All 6 Tools */}
+          {/* All 9 Tools */}
           <div className="lg:col-span-3 space-y-3">
             <h3 className="text-xs font-mono uppercase tracking-wider text-white/50">
               Built-In Tools

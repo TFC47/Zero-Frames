@@ -6,6 +6,7 @@ import {
   type GifConvertConfig,
   type GifDitherMode,
   type MediaFormat,
+  type VideoAspectPreset,
 } from "@/lib/ffmpeg/commandBuilder";
 import {
   checkNativeFfmpegAvailable,
@@ -89,6 +90,9 @@ export async function POST(request: Request) {
       );
     }
 
+    const mediaCropRaw = formData.get("crop");
+    const mediaCrop = mediaCropRaw ? JSON.parse(String(mediaCropRaw)) : undefined;
+
     const result = await convertMediaBufferServer(
       inputBytes,
       file.name,
@@ -106,6 +110,26 @@ export async function POST(request: Request) {
         fps: formData.get("fps") ? Number(formData.get("fps")) : 0,
         preset: (formData.get("preset") as CodecPreset) || "veryfast",
         stripAudio: formData.get("stripAudio") === "true",
+        startTime: formData.get("startTime")
+          ? Number(formData.get("startTime"))
+          : undefined,
+        endTime: formData.get("endTime")
+          ? Number(formData.get("endTime"))
+          : undefined,
+        clipDurationSec: formData.get("clipDurationSec")
+          ? Number(formData.get("clipDurationSec"))
+          : undefined,
+        aspectPreset: formData.get("aspectPreset")
+          ? (String(formData.get("aspectPreset")) as VideoAspectPreset)
+          : undefined,
+        crop: mediaCrop,
+        voiceDenoise: formData.get("voiceDenoise") === "true",
+        audioFadeInSec: formData.get("audioFadeInSec")
+          ? Number(formData.get("audioFadeInSec"))
+          : undefined,
+        audioFadeOutSec: formData.get("audioFadeOutSec")
+          ? Number(formData.get("audioFadeOutSec"))
+          : undefined,
       },
       request.signal
     );

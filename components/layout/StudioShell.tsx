@@ -15,8 +15,12 @@ import {
   Github,
   ArrowUpRight,
   Zap,
+  ScanText,
+  Shapes,
+  Workflow,
 } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
+import { PwaRegister } from "@/components/pwa/PwaRegister";
 import { HeroSection } from "./HeroSection";
 import { AboutSection } from "./AboutSection";
 import { FooterSection } from "./FooterSection";
@@ -72,9 +76,36 @@ export const STUDIO_TOOLS: ToolNavMeta[] = [
     name: "AI Background Remover",
     shortName: "BG Remover",
     tagline:
-      "ISNet Neural Segmentation + Guided Alpha Matting + Touch-Up Brush",
+      "ISNet Neural Segmentation + Batch E-Commerce Framing & Touch-Up Brush",
     badge: "ISNet AI",
     shortcut: "Alt+6",
+  },
+  {
+    id: "ocr-tool",
+    name: "Local OCR & Searchable PDF",
+    shortName: "Local OCR",
+    tagline:
+      "Extract text from scanned PDFs & screenshots in 10 languages via Tesseract WASM",
+    badge: "OCR PDF",
+    shortcut: "Alt+7",
+  },
+  {
+    id: "svg-icons",
+    name: "SVG Optimizer & App Icon Bundle",
+    shortName: "SVG & Icons",
+    tagline:
+      "Minify SVGs and generate favicon.ico + PWA icons + Apple Touch icon ZIP bundles",
+    badge: "Vector / ICO",
+    shortcut: "Alt+8",
+  },
+  {
+    id: "pipelines",
+    name: "Chained Multi-Step Pipelines",
+    shortName: "Pipelines",
+    tagline:
+      "Automate Resize → Budget → AI Cutout → PDF batch workflows in one local chain",
+    badge: "Recipes",
+    shortcut: "Alt+9",
   },
 ];
 
@@ -88,6 +119,9 @@ const TOOL_ICONS: Record<
   "pdf-editor": FileText,
   "pdf-to-image": FileImage,
   "bg-remover": Sparkles,
+  "ocr-tool": ScanText,
+  "svg-icons": Shapes,
+  pipelines: Workflow,
 };
 
 export interface StudioShellProps {
@@ -124,6 +158,30 @@ export function StudioShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onSelectTool]);
+
+  useEffect(() => {
+    const onSharedFiles = (ev: Event) => {
+      const files = (ev as CustomEvent<{ files?: File[] }>).detail?.files;
+      if (!files || files.length === 0) return;
+      const first = files[0];
+      const lower = first.name.toLowerCase();
+      if (first.type === "application/pdf" || lower.endsWith(".pdf")) {
+        onSelectTool("pdf-editor");
+      } else if (first.type === "image/svg+xml" || lower.endsWith(".svg")) {
+        onSelectTool("svg-icons");
+      } else if (
+        first.type.startsWith("audio/") ||
+        first.type.startsWith("video/")
+      ) {
+        onSelectTool("media-converter");
+      } else {
+        onSelectTool("image-converter");
+      }
+      document.getElementById("workspace")?.scrollIntoView({ behavior: "smooth" });
+    };
+    window.addEventListener("zf:shared-files", onSharedFiles);
+    return () => window.removeEventListener("zf:shared-files", onSharedFiles);
   }, [onSelectTool]);
 
   const handleSelectAndScroll = (tool: StudioToolId) => {
@@ -311,8 +369,8 @@ export function StudioShell({
         id="workspace"
         className="flex-1 max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 py-8 sm:py-10 space-y-6"
       >
-        {/* Spacious Horizontal 6-Tool Switcher on Desktop/Tablet */}
-        <div className="hidden md:grid md:grid-cols-3 xl:grid-cols-6 gap-2 bg-[#060606] border border-white/10 rounded-2xl p-2">
+        {/* Spacious Horizontal 9-Tool Switcher on Desktop/Tablet */}
+        <div className="hidden md:grid md:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-1.5 bg-[#060606] border border-white/10 rounded-2xl p-2">
           {STUDIO_TOOLS.map((t) => {
             const Icon = TOOL_ICONS[t.id];
             const active = t.id === activeTool;
@@ -375,9 +433,9 @@ export function StudioShell({
       {/* Fixed Mobile Bottom Quick-Switch Dock */}
       <nav
         aria-label="Mobile Quick Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-black/95 backdrop-blur-xl border-t border-white/15 px-1 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-black/95 backdrop-blur-xl border-t border-white/15 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))]"
       >
-        <div className="grid grid-cols-6 gap-0.5">
+        <div className="flex items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden">
           {STUDIO_TOOLS.map((tool) => {
             const Icon = TOOL_ICONS[tool.id];
             const isActive = tool.id === activeTool;
@@ -392,12 +450,18 @@ export function StudioShell({
                       ? "PDF"
                       : tool.id === "pdf-to-image"
                         ? "PDF→Img"
-                        : "AI BG";
+                        : tool.id === "bg-remover"
+                          ? "AI BG"
+                          : tool.id === "ocr-tool"
+                            ? "OCR"
+                            : tool.id === "svg-icons"
+                              ? "SVG"
+                              : "Flow";
             return (
               <button
                 key={tool.id}
                 onClick={() => onSelectTool(tool.id)}
-                className={`min-h-0 flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-all ${
+                className={`min-h-0 min-w-[60px] shrink-0 flex flex-col items-center justify-center py-1.5 px-1.5 rounded-xl transition-all ${
                   isActive
                     ? "bg-cyan-400/15 text-cyan-300 border border-cyan-400/45"
                     : "text-white/60 border border-transparent hover:text-white"
@@ -416,6 +480,8 @@ export function StudioShell({
           })}
         </div>
       </nav>
+
+      <PwaRegister />
     </div>
   );
 }

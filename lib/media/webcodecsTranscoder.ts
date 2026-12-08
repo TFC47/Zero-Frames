@@ -1,0 +1,328 @@
+/**
+ * Browser-native WebCodecs / hardware-accelerated video transcoding utilities.
+ * Uses hardware-backed VideoDecoder/VideoEncoder capability probing plus
+ * canvas + MediaRecorder hardware pipeline when supported, returning clean
+ * capabilities so callers can fall back to Native Server FFmpeg or FFmpeg WASM.
+ */
+
+export interface WebCodecsCapabilityReport {
+  supported: boolean;
+  hardwareEncoderLikely: boolean;
+  supportedCodecs: string[];
+  preferredOutputMime: string | null;
+  summary: string;
+}
+
+export interface WebCodecsTranscodeOptions {
+  targetFormat: "mp4" | "webm";
+  width?: number;
+  height?: number;
+  videoBitrateBps?: number;
+  startTimeSec?: number;
+  endTimeSec?: number;
+  aspectPreset?: "original" | "16:9" | "9:16" | "1:1" | "4:5";
+  cropNormalized?: { x: number; y: number; width: number; height: number } | null;
+  onProgress?: (percent: number, stage: string) => void;
+  signal?: AbortSignal;
+}
+
+export interface WebCodecsTranscodeResult {
+  blob: Blob;
+  mimeType: string;
+  extension: string;
+  width: number;
+  height: number;
+  durationSec: number;
+  engineLabel: string;
+}
+
+const CODEC_CANDIDATES = [
+  { label: "H.264", config: "avc1.42E01E" },
+  { label: "VP9", config: "vp09.00.10.08" },
+  { label: "VP8", config: "vp8" },
+  { label: "AV1", config: "av01.0.04M.08" },
+];
+
+/**
+ * Probes WebCodecs hardware encoder support + MediaRecorder MIME support.
+ */
+export async function probeWebCodecsCapabilities(): Promise<WebCodecsCapabilityReport> {
+  if (typeof window === "undefined") {
+    return {
+      supported: false,
+      hardwareEncoderLikely: false,
+      supportedCodecs: [],
+      preferredOutputMime: null,
+      summary: "WebCodecs unavailable during SSR",
+    };
+  }
+
+  const hasWebCodecs =
+    typeof VideoEncoder !== "undefined" && typeof VideoDecoder !== "undefined";
+  const supportedCodecs: string[] = [];
+  let hardwareEncoderLikely = false;
+
+  if (hasWebCodecs && typeof VideoEncoder.isConfigSupported === "function") {
+    for (const candidate of CODEC_CANDIDATES) {
+      try {
+        const hw = await VideoEncoder.isConfigSupported({
+          codec: candidate.config,
+          width: 1280,
+          height: 720,
+          bitrate: 2_500_000,
+          framerate: 30,
+          hardwareAcceleration: "prefer-hardware",
+        });
+        if (hw.supported) {
+          supportedCodecs.push(candidate.label);
+          hardwareEncoderLikely = true;
+          continue;
+        }
+        const sw = await VideoEncoder.isConfigSupported({
+          codec: candidate.config,
+          width: 1280,
+          height: 720,
+          bitrate: 2_500_000,
+          framerate: 30,
+        });
+        if (sw.supported) {
+          supportedCodecs.push(candidate.label);
+        }
+      } catch {
+        // Ignore unsupported codec config
+      }
+    }
+  }
+
+  const mimeCandidates = [
+    "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+    "video/mp4",
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+  ];
+  let preferredOutputMime: string | null = null;
+  if (typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function") {
+    for (const mime of mimeCandidates) {
+      if (MediaRecorder.isTypeSupported(mime)) {
+        preferredOutputMime = mime;
+        break;
+      }
+    }
+  }
+
+  const supported = hasWebCodecs && supportedCodecs.length > 0 && preferredOutputMime !== null;
+  return {
+    supported,
+    hardwareEncoderLikely,
+    supportedCodecs,
+    preferredOutputMime,
+    summary: supported
+      ? `GPU WebCodecs ready (${supportedCodecs.join(", ")})`
+      : "WebCodecs encoder unavailable in this browser",
+  };
+}
+
+function computeTargetDimensions(
+  srcW: number,
+  srcH: number,
+  options: WebCodecsTranscodeOptions
+): {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  dw: number;
+  dh: number;
+} {
+  let sx = 0;
+  let sy = 0;
+  let sw = srcW;
+  let sh = srcH;
+
+  if (options.cropNormalized) {
+    sx = Math.max(0, Math.round((options.cropNormalized.x / 100) * srcW));
+    sy = Math.max(0, Math.round((options.cropNormalized.y / 100) * srcH));
+    sw = Math.max(16, Math.round((options.cropNormalized.width / 100) * srcW));
+    sh = Math.max(16, Math.round((options.cropNormalized.height / 100) * srcH));
+  }
+
+  if (options.aspectPreset && options.aspectPreset !== "original") {
+    const [rw, rh] = options.aspectPreset.split(":").map(Number);
+    const targetRatio = rw / rh;
+    const currentRatio = sw / sh;
+    if (currentRatio > targetRatio) {
+      const nextW = Math.round(sh * targetRatio);
+      sx += Math.round((sw - nextW) / 2);
+      sw = nextW;
+    } else if (currentRatio < targetRatio) {
+      const nextH = Math.round(sw / targetRatio);
+      sy += Math.round((sh - nextH) / 2);
+      sh = nextH;
+    }
+  }
+
+  let dw = options.width && options.width > 0 ? options.width : sw;
+  let dh = options.height && options.height > 0 ? options.height : Math.round((dw * sh) / sw);
+  // Make dimensions even for hardware H.264/VP9 encoders
+  dw = Math.max(2, dw - (dw % 2));
+  dh = Math.max(2, dh - (dh % 2));
+
+  return { sx, sy, sw, sh, dw, dh };
+}
+
+/**
+ * Hardware-accelerated browser transcode using HTMLVideoElement decode -> Canvas
+ * crop/scale -> captureStream -> MediaRecorder (backed by Chromium hardware encoder
+ * when WebCodecs GPU is available).
+ */
+export async function transcodeVideoWithWebCodecs(
+  file: File,
+  options: WebCodecsTranscodeOptions
+): Promise<WebCodecsTranscodeResult> {
+  const caps = await probeWebCodecsCapabilities();
+  if (!caps.supported) {
+    throw new Error("WebCodecs hardware video pipeline is not supported on this device.");
+  }
+
+  const desiredMime =
+    options.targetFormat === "mp4" && MediaRecorder.isTypeSupported("video/mp4")
+      ? "video/mp4"
+      : MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
+        ? "video/webm;codecs=vp9,opus"
+        : MediaRecorder.isTypeSupported("video/webm")
+          ? "video/webm"
+          : caps.preferredOutputMime;
+
+  if (!desiredMime) {
+    throw new Error("No hardware-accelerated MediaRecorder output container supported.");
+  }
+
+  const outExt = desiredMime.startsWith("video/mp4") ? "mp4" : "webm";
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.src = url;
+  video.muted = false;
+  video.playsInline = true;
+  video.crossOrigin = "anonymous";
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error("Could not decode video with browser WebCodecs decoder."));
+    });
+
+    const totalDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+    const startSec = Math.max(0, options.startTimeSec ?? 0);
+    const endSec =
+      options.endTimeSec && options.endTimeSec > startSec
+        ? Math.min(totalDuration, options.endTimeSec)
+        : totalDuration;
+    const clipDuration = Math.max(0.2, endSec - startSec);
+
+    if (startSec > 0) {
+      video.currentTime = startSec;
+      await new Promise<void>((resolve) => {
+        video.onseeked = () => resolve();
+      });
+    }
+
+    const { sx, sy, sw, sh, dw, dh } = computeTargetDimensions(
+      video.videoWidth || 1280,
+      video.videoHeight || 720,
+      options
+    );
+
+    const canvas = document.createElement("canvas");
+    canvas.width = dw;
+    canvas.height = dh;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("2D canvas unavailable for WebCodecs frame pipeline.");
+
+    const canvasStream = canvas.captureStream(30);
+    const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+
+    // Preserve audio track via captureStream when available
+    const videoWithCapture = video as HTMLVideoElement & {
+      captureStream?: () => MediaStream;
+      mozCaptureStream?: () => MediaStream;
+    };
+    const mediaStream = videoWithCapture.captureStream?.() ?? videoWithCapture.mozCaptureStream?.();
+    if (mediaStream) {
+      for (const audioTrack of mediaStream.getAudioTracks()) {
+        combinedTracks.push(audioTrack);
+      }
+    }
+
+    const outputStream = new MediaStream(combinedTracks);
+    const recorder = new MediaRecorder(outputStream, {
+      mimeType: desiredMime,
+      videoBitsPerSecond: options.videoBitrateBps ?? 3_200_000,
+    });
+
+    const chunks: BlobPart[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    const donePromise = new Promise<Blob>((resolve, reject) => {
+      recorder.onstop = () => resolve(new Blob(chunks, { type: desiredMime }));
+      recorder.onerror = () => reject(new Error("WebCodecs hardware recorder failed."));
+    });
+
+    let rafId = 0;
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      cancelAnimationFrame(rafId);
+      video.pause();
+      if (recorder.state !== "inactive") recorder.stop();
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    recorder.start(250);
+    video.muted = true; // Prevent speaker playback while preserving captureStream audio if available
+    await video.play();
+
+    const drawLoop = () => {
+      if (aborted) return;
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, dw, dh);
+      const elapsed = Math.max(0, video.currentTime - startSec);
+      const pct = Math.min(98, Math.round((elapsed / clipDuration) * 100));
+      options.onProgress?.(pct, "WebCodecs GPU encoding...");
+
+      if (video.ended || video.currentTime >= endSec) {
+        video.pause();
+        if (recorder.state !== "inactive") recorder.stop();
+        return;
+      }
+      rafId = requestAnimationFrame(drawLoop);
+    };
+
+    rafId = requestAnimationFrame(drawLoop);
+    const blob = await donePromise;
+    cancelAnimationFrame(rafId);
+    options.signal?.removeEventListener("abort", onAbort);
+
+    if (aborted) {
+      throw new DOMException("WebCodecs transcode cancelled", "AbortError");
+    }
+
+    options.onProgress?.(100, "WebCodecs GPU complete");
+    return {
+      blob,
+      mimeType: desiredMime,
+      extension: outExt,
+      width: dw,
+      height: dh,
+      durationSec: clipDuration,
+      engineLabel: caps.hardwareEncoderLikely
+        ? "WebCodecs GPU (Hardware)"
+        : "WebCodecs Browser Engine",
+    };
+  } finally {
+    video.pause();
+    video.removeAttribute("src");
+    URL.revokeObjectURL(url);
+  }
+}

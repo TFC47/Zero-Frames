@@ -9,6 +9,9 @@ import { GifStudioModule } from "@/components/modules/GifStudioModule";
 import { PdfEditorModule } from "@/components/modules/PdfEditorModule";
 import { PdfToImageModule } from "@/components/modules/PdfToImageModule";
 import { BgRemoverModule } from "@/components/modules/BgRemoverModule";
+import { OcrModule } from "@/components/modules/OcrModule";
+import { SvgIconModule } from "@/components/modules/SvgIconModule";
+import { PipelineModule } from "@/components/modules/PipelineModule";
 
 export default function ZeroFramesToolkitPage() {
   const [activeTool, setActiveTool] = useState<StudioToolId>("image-converter");
@@ -32,6 +35,15 @@ export default function ZeroFramesToolkitPage() {
       </div>
       <div className={activeTool === "bg-remover" ? "block animate-zf-fade-up" : "hidden"}>
         <BgRemoverModule isActive={activeTool === "bg-remover"} />
+      </div>
+      <div className={activeTool === "ocr-tool" ? "block animate-zf-fade-up" : "hidden"}>
+        <OcrModule />
+      </div>
+      <div className={activeTool === "svg-icons" ? "block animate-zf-fade-up" : "hidden"}>
+        <SvgIconModule />
+      </div>
+      <div className={activeTool === "pipelines" ? "block animate-zf-fade-up" : "hidden"}>
+        <PipelineModule />
       </div>
     </StudioShell>
   );

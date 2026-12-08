@@ -148,7 +148,7 @@ body {
   border: 1.5px solid #22d3ee !important;
 }
 
-/* Smooth GPU-accelerated Studio UI Animations */
+/* Smooth GPU-accelerated Toolkit UI Animations */
 @keyframes zfFadeUp {
   from {
     opacity: 0;

@@ -13,13 +13,29 @@ import {
   X,
   Loader2,
   Sparkles,
+  FolderInput,
+  FolderOutput,
+  Target,
+  Wand2,
 } from "lucide-react";
 import type { QueueItem } from "@/types/studio";
 import type { ResizeMode, TargetImageFormat } from "@/lib/image/convertImageServer";
 import {
   convertImageFileClient,
   decodeImageFileClient,
+  type ClientTargetImageFormat,
 } from "@/lib/image/convertImageClient";
+import { solveTargetByteBudget } from "@/lib/image/targetSizeSolver";
+import {
+  upscaleImageFileClient,
+  type UpscaleFactor,
+} from "@/lib/image/upscalerClient";
+import {
+  isFolderBatchSupported,
+  pickInputFolderFiles,
+  pickOutputFolder,
+  writeBlobToFolder,
+} from "@/lib/storage/folderBatch";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { QueueItemCard } from "@/components/shared/QueueItemCard";
 import { BeforeAfterSlider } from "@/components/shared/BeforeAfterSlider";
@@ -77,10 +93,28 @@ const ACCEPTED_IMAGE_TYPES = {
 
 export function ImageConverterModule() {
   const { createUrl, revokeUrl, revokeAll } = useObjectUrls();
+  const folderSupported = React.useSyncExternalStore(
+    () => () => {},
+    isFolderBatchSupported,
+    () => false
+  );
 
   const [items, setItems] = useState<QueueItem<ImageItemMeta>[]>([]);
+  const [imageMode, setImageMode] = useState<"convert" | "upscale">("convert");
   const [targetFormat, setTargetFormat] = useState<TargetImageFormat>("webp");
   const [quality, setQuality] = useState<number>(82);
+  const [targetBudgetEnabled, setTargetBudgetEnabled] = useState<boolean>(false);
+  const [targetBudgetKb, setTargetBudgetKb] = useState<number>(250);
+  const [upscaleFactor, setUpscaleFactor] = useState<UpscaleFactor>(2);
+  const [upscaleFormat, setUpscaleFormat] =
+    useState<ClientTargetImageFormat>("png");
+  const [upscaleSharpen, setUpscaleSharpen] = useState<number>(48);
+  const [upscaleDenoise, setUpscaleDenoise] = useState<number>(25);
+
+  const [outputDirHandle, setOutputDirHandle] =
+    useState<FileSystemDirectoryHandle | null>(null);
+  const [folderStatusMsg, setFolderStatusMsg] = useState<string | null>(null);
+
   const [resizeMode, setResizeMode] = useState<ResizeMode>("none");
   const [widthPx, setWidthPx] = useState<string>("");
   const [heightPx, setHeightPx] = useState<string>("");
@@ -283,11 +317,19 @@ export function ImageConverterModule() {
           it.id === item.id
             ? {
                 ...it,
-                targetFormat: targetFormat.toUpperCase(),
+                targetFormat:
+                  imageMode === "upscale"
+                    ? `${upscaleFactor}X ${upscaleFormat.toUpperCase()}`
+                    : targetFormat.toUpperCase(),
                 status: "processing",
                 progress: 20,
                 errorMessage: undefined,
-                statusText: "Optimizing...",
+                statusText:
+                  imageMode === "upscale"
+                    ? `Upscaling ${upscaleFactor}× locally...`
+                    : targetBudgetEnabled
+                      ? `Fitting under ${targetBudgetKb} KB...`
+                      : "Optimizing...",
               }
             : it
         )
@@ -296,101 +338,202 @@ export function ImageConverterModule() {
       try {
         let outWidth: number | undefined;
         let outHeight: number | undefined;
-        let outExt: string = targetFormat;
+        let outExt: string =
+          imageMode === "upscale" ? upscaleFormat : targetFormat;
         let outBlob: Blob;
         let displayUrl: string | null = null;
         let usedServer = false;
+        let extraStatusText: string | null = null;
 
-        if (item.file.size <= SERVER_UPLOAD_SAFE_BYTES) {
-          try {
-            const fd = new FormData();
-            fd.append("file", item.file);
-            fd.append("targetFormat", targetFormat);
-            fd.append("quality", String(quality));
-            fd.append("resizeMode", resizeMode);
-            if (resizeMode === "pixels") {
-              if (widthPx) fd.append("width", widthPx);
-              if (heightPx) fd.append("height", heightPx);
-            } else if (resizeMode === "percent") {
-              fd.append("scalePercent", String(scalePercent));
-            }
-            fd.append("lockAspectRatio", String(lockAspectRatio));
-            fd.append("stripExif", String(stripExif));
+        if (imageMode === "upscale") {
+          setItems((prev) =>
+            prev.map((it) => (it.id === item.id ? { ...it, progress: 55 } : it))
+          );
+          const upRes = await upscaleImageFileClient(item.file, {
+            factor: upscaleFactor,
+            sharpenAmount: upscaleSharpen / 100,
+            denoiseStrength: upscaleDenoise / 100,
+            targetFormat: upscaleFormat,
+            quality: quality / 100,
+          });
+          outBlob = upRes.blob;
+          outWidth = upRes.width;
+          outHeight = upRes.height;
+          outExt = upRes.extension;
+          displayUrl = createUrl(upRes.previewBlob);
+          extraStatusText = `${upRes.originalWidth}×${upRes.originalHeight} → ${upRes.width}×${upRes.height}px (${upscaleFactor}×)`;
+        } else if (targetBudgetEnabled) {
+          const budgetBytes = Math.max(4, targetBudgetKb) * 1024;
+          const solved = await solveTargetByteBudget<{
+            blob: Blob;
+            previewBlob: Blob;
+            width: number;
+            height: number;
+            extension: string;
+          }>({
+            targetBytes: budgetBytes,
+            maxQuality: Math.max(0.25, quality / 100),
+            encodeAt: async ({ quality: q, scale }) => {
+              const effScale =
+                resizeMode === "percent"
+                  ? Math.max(10, Math.round(scalePercent * scale))
+                  : scale < 1
+                    ? Math.round(scale * 100)
+                    : undefined;
+              const effResizeMode: ResizeMode =
+                effScale !== undefined ? "percent" : resizeMode;
 
-            setItems((prev) =>
-              prev.map((it) => (it.id === item.id ? { ...it, progress: 55 } : it))
-            );
-
-            const res = await fetch("/api/image/convert", {
-              method: "POST",
-              body: fd,
-              signal: controller.signal,
-            });
-
-            if (!res.ok) {
-              const errJson = await res.json().catch(() => ({}));
-              throw new Error(errJson.error || `HTTP ${res.status}`);
-            }
-
-            outWidth = Number(res.headers.get("X-Image-Width")) || undefined;
-            outHeight = Number(res.headers.get("X-Image-Height")) || undefined;
-            outExt = res.headers.get("X-Output-Extension") || targetFormat;
-            outBlob = await res.blob();
-            usedServer = true;
-
-            if (outExt === "tiff") {
-              const previewFd = new FormData();
-              previewFd.append(
-                "file",
-                new File([outBlob], "out.tiff", { type: "image/tiff" })
-              );
-              previewFd.append("targetFormat", "webp");
-              previewFd.append("quality", "90");
-              const prevRes = await fetch("/api/image/convert", {
-                method: "POST",
-                body: previewFd,
-              }).catch(() => null);
-              if (prevRes && prevRes.ok) {
-                displayUrl = createUrl(await prevRes.blob());
+              if (targetFormat === "avif" || targetFormat === "tiff") {
+                const fd = new FormData();
+                fd.append("file", item.file);
+                fd.append("targetFormat", targetFormat);
+                fd.append("quality", String(Math.round(q * 100)));
+                fd.append("resizeMode", effResizeMode);
+                if (effResizeMode === "percent" && effScale) {
+                  fd.append("scalePercent", String(effScale));
+                } else if (effResizeMode === "pixels") {
+                  if (widthPx) fd.append("width", widthPx);
+                  if (heightPx) fd.append("height", heightPx);
+                }
+                fd.append("lockAspectRatio", String(lockAspectRatio));
+                fd.append("stripExif", String(stripExif));
+                const res = await fetch("/api/image/convert", {
+                  method: "POST",
+                  body: fd,
+                  signal: controller.signal,
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const blob = await res.blob();
+                const w = Number(res.headers.get("X-Image-Width")) || 0;
+                const h = Number(res.headers.get("X-Image-Height")) || 0;
+                const ext = res.headers.get("X-Output-Extension") || targetFormat;
+                return {
+                  artifact: { blob, previewBlob: blob, width: w, height: h, extension: ext },
+                  bytes: blob.size,
+                };
               }
+
+              const clientRes = await convertImageFileClient(item.file, {
+                targetFormat,
+                quality: Math.round(q * 100),
+                resizeMode: effResizeMode,
+                width: widthPx ? Number(widthPx) : undefined,
+                height: heightPx ? Number(heightPx) : undefined,
+                scalePercent: effScale ?? scalePercent,
+                lockAspectRatio,
+              });
+              return { artifact: clientRes, bytes: clientRes.blob.size };
+            },
+          });
+
+          outBlob = solved.artifact.blob;
+          outWidth = solved.artifact.width || undefined;
+          outHeight = solved.artifact.height || undefined;
+          outExt = solved.artifact.extension;
+          displayUrl =
+            outExt === "tiff"
+              ? (item.inputUrl ?? null)
+              : createUrl(solved.artifact.previewBlob);
+          extraStatusText = `${solved.metBudget ? "Fit" : "Min"} ${formatBytes(solved.bytes)} · Q${Math.round(solved.qualityUsed * 100)}%`;
+        } else {
+          if (item.file.size <= SERVER_UPLOAD_SAFE_BYTES) {
+            try {
+              const fd = new FormData();
+              fd.append("file", item.file);
+              fd.append("targetFormat", targetFormat);
+              fd.append("quality", String(quality));
+              fd.append("resizeMode", resizeMode);
+              if (resizeMode === "pixels") {
+                if (widthPx) fd.append("width", widthPx);
+                if (heightPx) fd.append("height", heightPx);
+              } else if (resizeMode === "percent") {
+                fd.append("scalePercent", String(scalePercent));
+              }
+              fd.append("lockAspectRatio", String(lockAspectRatio));
+              fd.append("stripExif", String(stripExif));
+
+              setItems((prev) =>
+                prev.map((it) => (it.id === item.id ? { ...it, progress: 55 } : it))
+              );
+
+              const res = await fetch("/api/image/convert", {
+                method: "POST",
+                body: fd,
+                signal: controller.signal,
+              });
+
+              if (!res.ok) {
+                const errJson = await res.json().catch(() => ({}));
+                throw new Error(errJson.error || `HTTP ${res.status}`);
+              }
+
+              outWidth = Number(res.headers.get("X-Image-Width")) || undefined;
+              outHeight = Number(res.headers.get("X-Image-Height")) || undefined;
+              outExt = res.headers.get("X-Output-Extension") || targetFormat;
+              outBlob = await res.blob();
+              usedServer = true;
+
+              if (outExt === "tiff") {
+                const previewFd = new FormData();
+                previewFd.append(
+                  "file",
+                  new File([outBlob], "out.tiff", { type: "image/tiff" })
+                );
+                previewFd.append("targetFormat", "webp");
+                previewFd.append("quality", "90");
+                const prevRes = await fetch("/api/image/convert", {
+                  method: "POST",
+                  body: previewFd,
+                }).catch(() => null);
+                if (prevRes && prevRes.ok) {
+                  displayUrl = createUrl(await prevRes.blob());
+                }
+              }
+              if (!displayUrl) {
+                displayUrl = createUrl(outBlob);
+              }
+            } catch (serverErr) {
+              if (controller.signal.aborted) throw serverErr;
             }
-            if (!displayUrl) {
-              displayUrl = createUrl(outBlob);
-            }
-          } catch (serverErr) {
-            if (controller.signal.aborted) throw serverErr;
+          }
+
+          if (!usedServer) {
+            setItems((prev) =>
+              prev.map((it) =>
+                it.id === item.id
+                  ? {
+                      ...it,
+                      progress: 60,
+                      statusText: "Optimizing locally in browser...",
+                    }
+                  : it
+              )
+            );
+            const clientResult = await convertImageFileClient(item.file, {
+              targetFormat,
+              quality,
+              resizeMode,
+              width: widthPx ? Number(widthPx) : undefined,
+              height: heightPx ? Number(heightPx) : undefined,
+              scalePercent,
+              lockAspectRatio,
+            });
+            outBlob = clientResult.blob;
+            outWidth = clientResult.width;
+            outHeight = clientResult.height;
+            outExt = clientResult.extension;
+            displayUrl = createUrl(clientResult.previewBlob);
           }
         }
 
-        if (!usedServer) {
-          setItems((prev) =>
-            prev.map((it) =>
-              it.id === item.id
-                ? {
-                    ...it,
-                    progress: 60,
-                    statusText: "Optimizing locally in browser...",
-                  }
-                : it
-            )
-          );
-          const clientResult = await convertImageFileClient(item.file, {
-            targetFormat,
-            quality,
-            resizeMode,
-            width: widthPx ? Number(widthPx) : undefined,
-            height: heightPx ? Number(heightPx) : undefined,
-            scalePercent,
-            lockAspectRatio,
-          });
-          outBlob = clientResult.blob;
-          outWidth = clientResult.width;
-          outHeight = clientResult.height;
-          outExt = clientResult.extension;
-          displayUrl = createUrl(clientResult.previewBlob);
-        }
+        const outFilename =
+          imageMode === "upscale"
+            ? `${item.file.name.replace(/\.[^.]+$/, "")}_${upscaleFactor}x.${outExt}`
+            : replaceExtension(item.file.name, outExt);
 
-        const outFilename = replaceExtension(item.file.name, outExt);
+        if (outputDirHandle) {
+          await writeBlobToFolder(outputDirHandle, outFilename, outBlob!);
+        }
 
         setItems((prev) =>
           prev.map((it) => {
@@ -405,7 +548,8 @@ export function ImageConverterModule() {
               outputSize: outBlob!.size,
               outputFilename: outFilename,
               statusText:
-                outWidth && outHeight ? `${outWidth} × ${outHeight}px` : "Ready",
+                extraStatusText ??
+                (outWidth && outHeight ? `${outWidth} × ${outHeight}px` : "Ready"),
               meta: {
                 ...it.meta,
                 outWidth,
@@ -451,13 +595,21 @@ export function ImageConverterModule() {
     [
       createUrl,
       heightPx,
+      imageMode,
       lockAspectRatio,
+      outputDirHandle,
       quality,
       resizeMode,
       revokeUrl,
       scalePercent,
       stripExif,
+      targetBudgetEnabled,
+      targetBudgetKb,
       targetFormat,
+      upscaleDenoise,
+      upscaleFactor,
+      upscaleFormat,
+      upscaleSharpen,
       widthPx,
     ]
   );
@@ -546,13 +698,118 @@ export function ImageConverterModule() {
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
               <Sliders className="w-4 h-4 text-cyan-400" />
-              Output Settings
+              {imageMode === "upscale" ? "Local Upscaler" : "Output Settings"}
             </h2>
             <span className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 px-2 py-0.5 rounded">
-              Sharp Engine
+              {imageMode === "upscale" ? "Super-Res 2×/4×" : "Sharp Engine"}
             </span>
           </div>
 
+          {/* Convert vs Local Upscaler Tabs (#8) */}
+          <div className="grid grid-cols-2 gap-1.5 bg-black p-1 rounded-xl border border-white/10">
+            <button
+              type="button"
+              onClick={() => setImageMode("convert")}
+              className={`py-2 px-2.5 rounded-lg text-xs font-semibold transition-all ${
+                imageMode === "convert"
+                  ? "bg-cyan-400 text-black shadow-sm"
+                  : "text-white/65 hover:text-white"
+              }`}
+            >
+              Convert & Budget
+            </button>
+            <button
+              type="button"
+              onClick={() => setImageMode("upscale")}
+              className={`py-2 px-2.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+                imageMode === "upscale"
+                  ? "bg-cyan-400 text-black shadow-sm"
+                  : "text-white/65 hover:text-white"
+              }`}
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              Local Upscaler
+            </button>
+          </div>
+
+          {imageMode === "upscale" ? (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-white/65">
+                  Upscale Factor
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {([2, 4] as UpscaleFactor[]).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setUpscaleFactor(f)}
+                      className={`py-2.5 rounded-xl text-xs font-mono font-semibold border transition-all ${
+                        upscaleFactor === f
+                          ? "bg-cyan-400 text-black border-cyan-400"
+                          : "bg-black border-white/15 text-white/75 hover:border-cyan-400/40"
+                      }`}
+                    >
+                      {f}× Resolution
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-white/65">
+                  Output Format
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(["png", "webp", "jpeg"] as ClientTargetImageFormat[]).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => setUpscaleFormat(fmt)}
+                      className={`py-2 rounded-lg text-xs font-mono font-semibold border ${
+                        upscaleFormat === fmt
+                          ? "bg-cyan-400/20 border-cyan-400 text-cyan-300"
+                          : "bg-black border-white/15 text-white/70 hover:text-white"
+                      }`}
+                    >
+                      {fmt.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-white/65">Edge Sharpening</span>
+                  <span className="font-mono text-cyan-300">{upscaleSharpen}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={upscaleSharpen}
+                  onChange={(e) => setUpscaleSharpen(Number(e.target.value))}
+                  className="w-full accent-cyan-400 cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-white/65">Bilateral Denoise</span>
+                  <span className="font-mono text-cyan-300">{upscaleDenoise}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={upscaleDenoise}
+                  onChange={(e) => setUpscaleDenoise(Number(e.target.value))}
+                  className="w-full accent-cyan-400 cursor-pointer"
+                />
+              </div>
+            </div>
+          ) : (
+            <>
           {/* Target Format Grid */}
           <div className="space-y-2">
             <label className="text-xs font-medium text-white/65">
@@ -758,8 +1015,67 @@ export function ImageConverterModule() {
             )}
           </div>
 
-          {/* EXIF Metadata Toggle */}
-          <div className="pt-2 border-t border-white/10">
+          {/* EXIF Metadata Toggle + Target File-Size Budget (#6) */}
+          <div className="space-y-3 pt-2 border-t border-white/10">
+            <label className="flex items-center justify-between cursor-pointer group">
+              <div className="flex items-center gap-2.5">
+                <Target
+                  className={`w-4 h-4 ${
+                    targetBudgetEnabled ? "text-cyan-400" : "text-white/40"
+                  }`}
+                />
+                <div>
+                  <span className="text-xs font-medium text-white block">
+                    Fit Under Target Size Budget
+                  </span>
+                  <span className="text-xs text-white/45">
+                    Auto-tunes quality & scale under your KB limit
+                  </span>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={targetBudgetEnabled}
+                disabled={targetFormat === "bmp" || targetFormat === "png"}
+                onChange={(e) => setTargetBudgetEnabled(e.target.checked)}
+                className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
+              />
+            </label>
+
+            {targetBudgetEnabled && (
+              <div className="bg-black border border-cyan-400/30 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-white/70">Max Size (KB)</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={20480}
+                    value={targetBudgetKb}
+                    onChange={(e) =>
+                      setTargetBudgetKb(Math.max(10, Number(e.target.value) || 100))
+                    }
+                    className="w-24 bg-[#060606] border border-white/20 rounded-lg px-2 py-1 text-xs font-mono text-cyan-300 text-right focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[50, 100, 250, 500].map((kb) => (
+                    <button
+                      key={kb}
+                      type="button"
+                      onClick={() => setTargetBudgetKb(kb)}
+                      className={`py-1 rounded text-[11px] font-mono border ${
+                        targetBudgetKb === kb
+                          ? "bg-cyan-400/20 border-cyan-400 text-cyan-300"
+                          : "bg-[#060606] border-white/10 text-white/60 hover:text-white"
+                      }`}
+                    >
+                      {kb} KB
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <label className="flex items-center justify-between cursor-pointer group">
               <div className="flex items-center gap-2.5">
                 <ShieldCheck
@@ -784,6 +1100,8 @@ export function ImageConverterModule() {
               />
             </label>
           </div>
+          </>
+          )}
 
           {/* Primary Convert CTA */}
           <button
@@ -794,17 +1112,21 @@ export function ImageConverterModule() {
             {isBatchRunning ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Converting Batch...</span>
+                <span>
+                  {imageMode === "upscale" ? "Upscaling Batch..." : "Converting Batch..."}
+                </span>
               </>
             ) : (
               <>
                 <Play className="w-4 h-4 fill-current" />
                 <span>
-                  Convert{" "}
-                  {items.length > 0
-                    ? `${items.length} Image${items.length > 1 ? "s" : ""}`
-                    : "Images"}{" "}
-                  to {targetFormat.toUpperCase()}
+                  {imageMode === "upscale"
+                    ? `Upscale ${items.length > 0 ? items.length : ""} ${upscaleFactor}× → ${upscaleFormat.toUpperCase()}`
+                    : `Convert ${
+                        items.length > 0
+                          ? `${items.length} Image${items.length > 1 ? "s" : ""}`
+                          : "Images"
+                      } to ${targetFormat.toUpperCase()}`}
                 </span>
               </>
             )}
@@ -836,6 +1158,73 @@ export function ImageConverterModule() {
               "HEIC/HEIF",
             ]}
           />
+
+          {/* Direct Folder-to-Folder Batch Bar (#5) */}
+          {folderSupported && (
+            <div className="bg-[#060606] border border-white/10 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const picked = await pickInputFolderFiles({
+                        allowedExtensions: [
+                          "jpg",
+                          "jpeg",
+                          "png",
+                          "webp",
+                          "avif",
+                          "bmp",
+                          "tif",
+                          "tiff",
+                          "ico",
+                          "heic",
+                          "heif",
+                        ],
+                      });
+                      if (picked && picked.files.length > 0) {
+                        handleFilesAccepted(picked.files);
+                        setFolderStatusMsg(
+                          `Loaded ${picked.files.length} images from "${picked.directoryName}"`
+                        );
+                      }
+                    } catch (err) {
+                      setFolderStatusMsg(
+                        err instanceof Error ? err.message : "Folder pick cancelled"
+                      );
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-white/15 bg-black text-white/80 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FolderInput className="w-3.5 h-3.5 text-cyan-400" />
+                  Input Folder
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const dir = await pickOutputFolder();
+                      setOutputDirHandle(dir);
+                      setFolderStatusMsg(`Direct disk write: "${dir.name}"`);
+                    } catch {
+                      // User cancelled
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                    outputDirHandle
+                      ? "border-cyan-400 bg-cyan-400/15 text-cyan-300"
+                      : "border-white/15 bg-black text-white/80 hover:border-cyan-400/50 hover:text-cyan-300"
+                  }`}
+                >
+                  <FolderOutput className="w-3.5 h-3.5 text-cyan-400" />
+                  {outputDirHandle ? `Out: ${outputDirHandle.name}` : "Output Folder"}
+                </button>
+              </div>
+              {folderStatusMsg && (
+                <span className="text-white/60 font-mono">{folderStatusMsg}</span>
+              )}
+            </div>
+          )}
 
           {/* Batch Telemetry & ZIP Bar */}
           {items.length > 0 && (

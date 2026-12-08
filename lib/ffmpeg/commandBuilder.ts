@@ -4,6 +4,7 @@ export type MediaFormat = AudioFormat | VideoFormat;
 
 export type CodecPreset = "ultrafast" | "veryfast" | "medium" | "slow";
 export type GifDitherMode = "bayer" | "floyd_steinberg" | "sierra2_4a" | "none";
+export type VideoAspectPreset = "original" | "16:9" | "9:16" | "1:1" | "4:5";
 
 export const AUDIO_FORMATS: AudioFormat[] = [
   "mp3",
@@ -71,6 +72,83 @@ export interface MediaConvertConfig {
   preset?: CodecPreset;
   stripAudio?: boolean;
   inputIsAudioOnly?: boolean;
+  startTime?: number;
+  endTime?: number;
+  clipDurationSec?: number;
+  aspectPreset?: VideoAspectPreset;
+  crop?: CropRect;
+  voiceDenoise?: boolean;
+  audioFadeInSec?: number;
+  audioFadeOutSec?: number;
+}
+
+/**
+ * Computes video/audio bitrates to fit a clip cleanly under a target byte budget (#6).
+ */
+export function computeBitrateForTargetBytes(params: {
+  targetBytes: number;
+  durationSec: number;
+  audioBitrateKbps?: number;
+  hasAudio?: boolean;
+}): {
+  videoBitrateKbps: number;
+  audioBitrateKbps: number;
+  videoBitrateArg: string;
+  audioBitrateArg: string;
+} {
+  const safeDuration = Math.max(0.5, params.durationSec);
+  const totalBits = params.targetBytes * 8 * 0.96;
+  const totalKbps = Math.max(64, Math.floor(totalBits / safeDuration / 1000));
+  const requestedAudio =
+    params.hasAudio === false ? 0 : Math.max(48, params.audioBitrateKbps ?? 128);
+  const clampedAudio =
+    params.hasAudio === false
+      ? 0
+      : Math.min(requestedAudio, Math.max(48, Math.floor(totalKbps * 0.35)));
+  const videoBitrateKbps = Math.max(120, totalKbps - clampedAudio);
+  return {
+    videoBitrateKbps,
+    audioBitrateKbps: clampedAudio,
+    videoBitrateArg: `${videoBitrateKbps}k`,
+    audioBitrateArg: `${Math.max(48, clampedAudio)}k`,
+  };
+}
+
+function buildAudioFilterChain(cfg: MediaConvertConfig): string[] {
+  const afParts: string[] = [];
+  if (cfg.voiceDenoise) {
+    afParts.push("highpass=f=80", "afftdn=nf=-25", "loudnorm=I=-16:TP=-1.5:LRA=11");
+  }
+  if (cfg.audioFadeInSec && cfg.audioFadeInSec > 0) {
+    afParts.push(`afade=t=in:st=0:d=${cfg.audioFadeInSec.toFixed(2)}`);
+  }
+  if (cfg.audioFadeOutSec && cfg.audioFadeOutSec > 0) {
+    const start = cfg.startTime && cfg.startTime > 0 ? cfg.startTime : 0;
+    const end = cfg.endTime && cfg.endTime > start ? cfg.endTime : 0;
+    const estDuration =
+      cfg.clipDurationSec && cfg.clipDurationSec > 0
+        ? cfg.clipDurationSec
+        : end > start
+          ? end - start
+          : 0;
+    if (estDuration > cfg.audioFadeOutSec + 0.1) {
+      const st = Math.max(0, estDuration - cfg.audioFadeOutSec);
+      afParts.push(`afade=t=out:st=${st.toFixed(2)}:d=${cfg.audioFadeOutSec.toFixed(2)}`);
+    }
+  }
+  return afParts;
+}
+
+function buildAspectCropFilter(preset?: VideoAspectPreset): string | null {
+  if (!preset || preset === "original") return null;
+  const ratioMap: Record<Exclude<VideoAspectPreset, "original">, string> = {
+    "16:9": "16/9",
+    "9:16": "9/16",
+    "1:1": "1",
+    "4:5": "4/5",
+  };
+  const r = ratioMap[preset];
+  return `crop=if(gt(iw/ih\\,${r})\\,trunc(ih*${r}/2)*2\\,trunc(iw/2)*2):if(gt(iw/ih\\,${r})\\,trunc(ih/2)*2\\,trunc(iw/(${r})/2)*2)`;
 }
 
 export interface CropRect {
@@ -104,10 +182,24 @@ export function buildMediaFfmpegArgs(
   const fmt = cfg.targetFormat.toLowerCase() as MediaFormat;
   const audioBitrate = cfg.audioBitrate || "192k";
   const preset = cfg.preset || "veryfast";
+  const trimStart = cfg.startTime && cfg.startTime > 0 ? cfg.startTime : 0;
+  const trimEnd = cfg.endTime && cfg.endTime > trimStart ? cfg.endTime : 0;
+  const afParts = buildAudioFilterChain(cfg);
 
   // Case 1: Target is an Audio Format (including video -> audio extraction)
   if (isAudioFormat(fmt)) {
-    const args: string[] = ["-y", "-i", inputPath, "-vn"];
+    const args: string[] = ["-y"];
+    if (trimStart > 0) {
+      args.push("-ss", trimStart.toFixed(2));
+    }
+    if (trimEnd > trimStart) {
+      args.push("-t", (trimEnd - trimStart).toFixed(2));
+    }
+    args.push("-i", inputPath, "-vn");
+
+    if (afParts.length > 0) {
+      args.push("-af", afParts.join(","));
+    }
 
     if (cfg.sampleRate && cfg.sampleRate > 0) {
       args.push("-ar", String(cfg.sampleRate));
@@ -162,18 +254,46 @@ export function buildMediaFfmpegArgs(
       "-f",
       "lavfi",
       "-i",
-      `color=c=0x0a0a0a:s=${w}x${h}:r=${synthFps}`,
-      "-i",
-      inputPath,
-      "-shortest"
+      `color=c=0x0a0a0a:s=${w}x${h}:r=${synthFps}`
     );
+    if (trimStart > 0) {
+      args.push("-ss", trimStart.toFixed(2));
+    }
+    if (trimEnd > trimStart) {
+      args.push("-t", (trimEnd - trimStart).toFixed(2));
+    }
+    args.push("-i", inputPath, "-shortest");
   } else {
+    if (trimStart > 0) {
+      args.push("-ss", trimStart.toFixed(2));
+    }
+    if (trimEnd > trimStart) {
+      args.push("-t", (trimEnd - trimStart).toFixed(2));
+    }
     args.push("-i", inputPath);
   }
 
   // Build Video Filter chain (-vf)
   const vfParts: string[] = [];
   if (!cfg.inputIsAudioOnly) {
+    if (
+      cfg.crop &&
+      cfg.crop.width > 2 &&
+      cfg.crop.height > 2 &&
+      cfg.crop.x >= 0 &&
+      cfg.crop.y >= 0
+    ) {
+      const cw = Math.max(2, Math.round(cfg.crop.width / 2) * 2);
+      const ch = Math.max(2, Math.round(cfg.crop.height / 2) * 2);
+      const cx = Math.max(0, Math.round(cfg.crop.x));
+      const cy = Math.max(0, Math.round(cfg.crop.y));
+      vfParts.push(`crop=${cw}:${ch}:${cx}:${cy}`);
+    } else {
+      const aspectFilter = buildAspectCropFilter(cfg.aspectPreset);
+      if (aspectFilter) {
+        vfParts.push(aspectFilter);
+      }
+    }
     if (cfg.fps && cfg.fps > 0) {
       vfParts.push(`fps=${cfg.fps}`);
     }
@@ -188,6 +308,9 @@ export function buildMediaFfmpegArgs(
 
   if (vfParts.length > 0) {
     args.push("-vf", vfParts.join(","));
+  }
+  if (!cfg.stripAudio && afParts.length > 0) {
+    args.push("-af", afParts.join(","));
   }
 
   const customVBitrate =

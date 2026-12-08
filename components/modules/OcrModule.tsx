@@ -1,0 +1,437 @@
+"use client";
+
+import React, { useState } from "react";
+import {
+  ScanText,
+  Upload,
+  Copy,
+  Check,
+  FileText,
+  Download,
+  Loader2,
+  Trash2,
+} from "lucide-react";
+import { DropzoneCard } from "@/components/shared/DropzoneCard";
+import {
+  disposePdfDocumentProxy,
+  loadPdfDocumentProxy,
+  renderPdfPageToBlob,
+} from "@/lib/pdf/pdfClientRenderer";
+import {
+  buildSearchablePdfFromOcr,
+  type OcrSearchablePageInput,
+} from "@/lib/pdf/pdfEngine";
+import { formatBytes, replaceExtension, triggerDownload } from "@/lib/utils/formatters";
+
+const OCR_LANGUAGES = [
+  { code: "eng", label: "English (eng)" },
+  { code: "spa", label: "Spanish (spa)" },
+  { code: "fra", label: "French (fra)" },
+  { code: "deu", label: "German (deu)" },
+  { code: "ita", label: "Italian (ita)" },
+  { code: "por", label: "Portuguese (por)" },
+  { code: "hin", label: "Hindi (hin)" },
+  { code: "tam", label: "Tamil (tam)" },
+  { code: "chi_sim", label: "Chinese Simplified (chi_sim)" },
+  { code: "jpn", label: "Japanese (jpn)" },
+];
+
+interface OcrPageOutput extends OcrSearchablePageInput {
+  pageIndex: number;
+  text: string;
+  confidence: number;
+}
+
+export function OcrModule() {
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [language, setLanguage] = useState<string>("eng");
+  const [isRunning, setIsRunning] = useState<boolean>(false);
+  const [stageText, setStageText] = useState<string>("");
+  const [progressPct, setProgressPct] = useState<number>(0);
+  const [extractedText, setExtractedText] = useState<string>("");
+  const [avgConfidence, setAvgConfidence] = useState<number | null>(null);
+  const [ocrPages, setOcrPages] = useState<OcrPageOutput[]>([]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copied, setCopied] = useState<boolean>(false);
+
+  const runOcrPipeline = async (file: File, lang: string) => {
+    setIsRunning(true);
+    setErrorMsg(null);
+    setProgressPct(4);
+    setStageText("Loading Tesseract WASM worker...");
+    setOcrPages([]);
+    setExtractedText("");
+    setAvgConfidence(null);
+
+    const { createWorker } = await import("tesseract.js");
+    const worker = await createWorker(lang, undefined, {
+      logger: (m) => {
+        if (m.status === "recognizing text" && typeof m.progress === "number") {
+          setStageText(`Recognizing characters (${Math.round(m.progress * 100)}%)...`);
+        }
+      },
+    });
+
+    try {
+      const pageInputs: {
+        blob: Blob;
+        mimeType: "image/png" | "image/jpeg";
+        widthPx: number;
+        heightPx: number;
+      }[] = [];
+
+      const isPdf =
+        file.type === "application/pdf" ||
+        file.name.toLowerCase().endsWith(".pdf");
+
+      if (isPdf) {
+        setStageText("Rasterizing PDF pages at 144 DPI for OCR...");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const proxy = await loadPdfDocumentProxy(bytes);
+        try {
+          for (let i = 0; i < proxy.numPages; i++) {
+            setProgressPct(Math.min(25, Math.round(((i + 1) / proxy.numPages) * 20)));
+            const rendered = await renderPdfPageToBlob(proxy, i, {
+              scale: 2,
+              mimeType: "image/png",
+            });
+            pageInputs.push({
+              blob: rendered.blob,
+              mimeType: "image/png",
+              widthPx: rendered.widthPx,
+              heightPx: rendered.heightPx,
+            });
+          }
+        } finally {
+          await disposePdfDocumentProxy(proxy);
+        }
+      } else {
+        const bmp = await createImageBitmap(file);
+        const w = bmp.width || 1;
+        const h = bmp.height || 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext("2d")!.drawImage(bmp, 0, 0);
+        bmp.close();
+
+        const pngBlob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error("Image encode failed"))),
+            "image/png"
+          );
+        });
+        pageInputs.push({
+          blob: pngBlob,
+          mimeType: "image/png",
+          widthPx: w,
+          heightPx: h,
+        });
+      }
+
+      const outputs: OcrPageOutput[] = [];
+      let totalConf = 0;
+
+      for (let idx = 0; idx < pageInputs.length; idx++) {
+        const page = pageInputs[idx];
+        setStageText(
+          `Running OCR on page ${idx + 1} of ${pageInputs.length}...`
+        );
+        setProgressPct(
+          25 + Math.round(((idx + 0.5) / Math.max(1, pageInputs.length)) * 70)
+        );
+
+        const res = await worker.recognize(page.blob, undefined, { blocks: true });
+        const words: OcrPageOutput["words"] = [];
+        for (const block of res.data.blocks ?? []) {
+          for (const para of block.paragraphs ?? []) {
+            for (const line of para.lines ?? []) {
+              for (const w of line.words ?? []) {
+                if (w.text?.trim()) {
+                  words.push({ text: w.text, bbox: w.bbox });
+                }
+              }
+            }
+          }
+        }
+
+        const pageBytes = new Uint8Array(await page.blob.arrayBuffer());
+        outputs.push({
+          pageIndex: idx + 1,
+          imageBytes: pageBytes,
+          mimeType: page.mimeType,
+          widthPx: page.widthPx,
+          heightPx: page.heightPx,
+          words,
+          text: res.data.text.trim(),
+          confidence: res.data.confidence,
+        });
+        totalConf += res.data.confidence;
+      }
+
+      const combinedText = outputs
+        .map((p) =>
+          outputs.length > 1 ? `--- Page ${p.pageIndex} ---\n${p.text}` : p.text
+        )
+        .join("\n\n");
+
+      setOcrPages(outputs);
+      setExtractedText(combinedText);
+      setAvgConfidence(
+        outputs.length > 0 ? Math.round(totalConf / outputs.length) : 0
+      );
+      setProgressPct(100);
+      setStageText(`Completed OCR across ${outputs.length} page(s).`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Local OCR recognition failed."
+      );
+    } finally {
+      await worker.terminate().catch(() => undefined);
+      setIsRunning(false);
+    }
+  };
+
+  const handleFilesAccepted = (files: File[]) => {
+    const file = files[0];
+    if (!file) return;
+    setSourceFile(file);
+    void runOcrPipeline(file, language);
+  };
+
+  const handleCopy = async () => {
+    if (!extractedText) return;
+    await navigator.clipboard.writeText(extractedText).catch(() => undefined);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleExportTxt = (asMarkdown: boolean) => {
+    if (!sourceFile || !extractedText) return;
+    const content = asMarkdown
+      ? `# OCR Extract — ${sourceFile.name}\n\n${extractedText}\n`
+      : extractedText;
+    const blob = new Blob([content], {
+      type: asMarkdown ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8",
+    });
+    triggerDownload(
+      blob,
+      replaceExtension(sourceFile.name, asMarkdown ? "md" : "txt", "_ocr")
+    );
+  };
+
+  const handleExportSearchablePdf = async () => {
+    if (!sourceFile || ocrPages.length === 0) return;
+    setIsRunning(true);
+    setStageText("Building Searchable PDF text layer...");
+    try {
+      const pdfBytes = await buildSearchablePdfFromOcr(ocrPages);
+      const blob = new Blob([new Uint8Array(pdfBytes)], {
+        type: "application/pdf",
+      });
+      triggerDownload(blob, replaceExtension(sourceFile.name, "pdf", "_searchable"));
+      setStageText("Searchable PDF downloaded.");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to build searchable PDF"
+      );
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
+            <ScanText className="w-4 h-4 text-cyan-400" />
+            Local OCR Settings
+          </h2>
+          <span className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 px-2 py-0.5 rounded">
+            Tesseract WASM
+          </span>
+        </div>
+
+        <div className="space-y-2">
+          <label className="text-xs font-medium text-white/65 block">
+            Recognition Language
+          </label>
+          <select
+            value={language}
+            disabled={isRunning}
+            onChange={(e) => setLanguage(e.target.value)}
+            className="w-full bg-black border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+          >
+            {OCR_LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {sourceFile && (
+          <div className="bg-black border border-white/15 rounded-xl p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-white truncate">
+                {sourceFile.name}
+              </span>
+              <span className="font-mono text-white/55 shrink-0">
+                {formatBytes(sourceFile.size)}
+              </span>
+            </div>
+            {avgConfidence !== null && (
+              <p className="font-mono text-cyan-300">
+                Mean OCR Confidence: {avgConfidence}% • {ocrPages.length} page(s)
+              </p>
+            )}
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => void runOcrPipeline(sourceFile, language)}
+                className="flex-1 py-2 rounded-lg font-semibold bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-40"
+              >
+                Re-Run OCR
+              </button>
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => {
+                  setSourceFile(null);
+                  setExtractedText("");
+                  setOcrPages([]);
+                  setAvgConfidence(null);
+                  setErrorMsg(null);
+                }}
+                className="p-2 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-2 pt-2 border-t border-white/10">
+          <button
+            type="button"
+            disabled={!extractedText || isRunning}
+            onClick={() => handleExportTxt(false)}
+            className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-white/5 border border-white/15 text-white hover:border-cyan-400 hover:text-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
+          >
+            <FileText className="w-4 h-4 text-cyan-400" />
+            Download Plain Text (.txt)
+          </button>
+
+          <button
+            type="button"
+            disabled={!extractedText || isRunning}
+            onClick={() => handleExportTxt(true)}
+            className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-white/5 border border-white/15 text-white hover:border-cyan-400 hover:text-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
+          >
+            <Download className="w-4 h-4 text-cyan-400" />
+            Download Markdown (.md)
+          </button>
+
+          <button
+            type="button"
+            disabled={ocrPages.length === 0 || isRunning}
+            onClick={handleExportSearchablePdf}
+            className="w-full py-3 px-4 rounded-xl text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
+          >
+            <Download className="w-4 h-4" />
+            Export Searchable PDF (Text Layer)
+          </button>
+        </div>
+      </div>
+
+      <div className="lg:col-span-8 space-y-4">
+        <DropzoneCard
+          onFilesAccepted={handleFilesAccepted}
+          multiple={false}
+          compact={Boolean(sourceFile)}
+          accent="cyan"
+          accept={{
+            "application/pdf": [".pdf"],
+            "image/png": [".png"],
+            "image/jpeg": [".jpg", ".jpeg"],
+            "image/webp": [".webp"],
+            "image/bmp": [".bmp"],
+          }}
+          title={
+            sourceFile
+              ? "Drop another scanned PDF or screenshot"
+              : "Drop a scanned PDF, receipt, or screenshot for OCR"
+          }
+          subtitle="Extracts editable text locally in WASM and embeds invisible copyable text onto a Searchable PDF"
+          formatBadges={["PDF", "PNG", "JPG", "WEBP", "BMP"]}
+        />
+
+        {isRunning && (
+          <div className="bg-[#060606] border border-cyan-400/40 rounded-2xl p-4 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-white flex items-center gap-2">
+                <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+                {stageText || "Processing OCR..."}
+              </span>
+              <span className="font-mono text-cyan-300">{progressPct}%</span>
+            </div>
+            <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-cyan-400 transition-all duration-200"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="bg-[#081216] border border-cyan-400/45 rounded-xl p-3 text-xs text-white">
+            {errorMsg}
+          </div>
+        )}
+
+        {extractedText ? (
+          <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-2">
+                <Upload className="w-3.5 h-3.5 text-cyan-400" />
+                Extracted Text Output
+              </span>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-black hover:bg-cyan-300 transition-colors inline-flex items-center gap-1.5"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy All Text
+                  </>
+                )}
+              </button>
+            </div>
+            <textarea
+              value={extractedText}
+              onChange={(e) => setExtractedText(e.target.value)}
+              rows={16}
+              className="w-full bg-black border border-white/15 rounded-xl p-3.5 text-xs sm:text-sm font-mono text-white/90 focus:outline-none focus:border-cyan-400 leading-relaxed"
+            />
+          </div>
+        ) : (
+          !isRunning && (
+            <div className="bg-[#060606] border border-white/10 rounded-2xl p-8 text-center text-xs text-white/50">
+              Upload an image or scanned PDF above to extract text locally via Tesseract WASM.
+            </div>
+          )
+        )}
+      </div>
+    </div>
+  );
+}

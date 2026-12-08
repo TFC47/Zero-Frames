@@ -28,26 +28,38 @@ import {
   Loader2,
   Undo2,
   GripVertical,
+  ClipboardList,
+  GitCompare,
+  CheckCircle2,
 } from "lucide-react";
 import {
   buildEditedPdf,
   buildRasterizedPdf,
   convertImagesToPdf,
+  extractPdfFormFields,
+  fillPdfFormFields,
   parsePageRanges,
   replacePagesWithRasterizedBitmaps,
   splitPdfIntoSinglePages,
   type EditablePdfPage,
   type PdfAnnotation,
   type PdfFontFamily,
+  type PdfFormFieldDescriptor,
   type PdfPageSizePreset,
   type RasterizedPageInput,
 } from "@/lib/pdf/pdfEngine";
 import {
   disposePdfDocumentProxy,
+  extractPdfPageText,
   loadPdfDocumentProxy,
   normalizeImageFileForPdf,
   renderPdfPageToBlob,
 } from "@/lib/pdf/pdfClientRenderer";
+import {
+  computePixelDiffMap,
+  computeWordDiff,
+  type PdfWordDiffResult,
+} from "@/lib/pdf/pdfDiff";
 import { SignatureModal, type SignatureResult } from "./pdf/SignatureModal";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { useObjectUrls } from "@/lib/memory/objectUrlManager";
@@ -82,9 +94,9 @@ interface ImageToPdfCard {
 export function PdfEditorModule() {
   const { createUrl, revokeUrl, revokeAll } = useObjectUrls();
 
-  const [workspaceMode, setWorkspaceMode] = useState<"editor" | "images-to-pdf">(
-    "editor"
-  );
+  const [workspaceMode, setWorkspaceMode] = useState<
+    "editor" | "images-to-pdf" | "forms" | "diff"
+  >("editor");
 
   // Loaded PDF sources & virtual editable page array
   const sourceDocsRef = useRef<Map<string, LoadedSourceDoc>>(new Map());
@@ -129,8 +141,31 @@ export function PdfEditorModule() {
   const [rangeInput, setRangeInput] = useState<string>("1");
   const [flattenRedactions, setFlattenRedactions] = useState<boolean>(false);
   const [compressLevel, setCompressLevel] = useState<
-    "lossless" | "medium" | "extreme"
+    "lossless" | "medium" | "extreme" | "budget"
   >("medium");
+  const [targetPdfBudgetMb, setTargetPdfBudgetMb] = useState<number>(2);
+
+  // AcroForm Filler state (#13)
+  const [formFileName, setFormFileName] = useState<string>("");
+  const [formPdfBytes, setFormPdfBytes] = useState<Uint8Array | null>(null);
+  const [formFields, setFormFields] = useState<PdfFormFieldDescriptor[]>([]);
+  const [formValues, setFormValues] = useState<Record<string, string | boolean>>({});
+  const [flattenForm, setFlattenForm] = useState<boolean>(false);
+
+  // Side-by-Side PDF Visual & Word Diff state (#14)
+  const [diffFileA, setDiffFileA] = useState<{ name: string; bytes: Uint8Array } | null>(
+    null
+  );
+  const [diffFileB, setDiffFileB] = useState<{ name: string; bytes: Uint8Array } | null>(
+    null
+  );
+  const [diffPageCount, setDiffPageCount] = useState<number>(0);
+  const [diffPageIndex, setDiffPageIndex] = useState<number>(0);
+  const [diffLeftUrl, setDiffLeftUrl] = useState<string | null>(null);
+  const [diffRightUrl, setDiffRightUrl] = useState<string | null>(null);
+  const [diffOverlayUrl, setDiffOverlayUrl] = useState<string | null>(null);
+  const [diffChangedPercent, setDiffChangedPercent] = useState<number | null>(null);
+  const [diffWordResult, setDiffWordResult] = useState<PdfWordDiffResult | null>(null);
   const [pdfToImgFormat, setPdfToImgFormat] = useState<"png" | "jpeg">("png");
   const [pdfToImgScale, setPdfToImgScale] = useState<number>(2);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
@@ -706,6 +741,48 @@ export function PdfEditorModule() {
           stripMetadata: true,
           useObjectStreams: true,
         });
+      } else if (compressLevel === "budget") {
+        const baseBytes = await buildEditedPdf(getSourceBytesMap(), pages, {
+          stripMetadata: true,
+          useObjectStreams: true,
+        });
+        const targetBytes = Math.max(50 * 1024, Math.round(targetPdfBudgetMb * 1024 * 1024));
+        if (baseBytes.byteLength <= targetBytes) {
+          compressedBytes = baseBytes;
+        } else {
+          const proxy = await loadPdfDocumentProxy(baseBytes);
+          try {
+            const presets = [
+              { scale: 1.4, quality: 0.78 },
+              { scale: 1.2, quality: 0.62 },
+              { scale: 1.0, quality: 0.48 },
+              { scale: 0.85, quality: 0.36 },
+              { scale: 0.72, quality: 0.25 },
+            ];
+            let chosen = baseBytes;
+            for (const step of presets) {
+              const rasterPages = [];
+              for (let i = 0; i < proxy.numPages; i++) {
+                const r = await renderPdfPageToBlob(proxy, i, {
+                  scale: step.scale,
+                  mimeType: "image/jpeg",
+                  quality: step.quality,
+                });
+                rasterPages.push({
+                  jpegBytes: new Uint8Array(await r.blob.arrayBuffer()),
+                  widthPt: r.widthPt,
+                  heightPt: r.heightPt,
+                });
+              }
+              const candidate = await buildRasterizedPdf(rasterPages);
+              chosen = candidate;
+              if (candidate.byteLength <= targetBytes) break;
+            }
+            compressedBytes = chosen;
+          } finally {
+            await disposePdfDocumentProxy(proxy);
+          }
+        }
       } else {
         const baseBytes = await buildEditedPdf(getSourceBytesMap(), pages);
         const proxy = await loadPdfDocumentProxy(baseBytes);
@@ -749,6 +826,169 @@ export function PdfEditorModule() {
       setBusyLabel(null);
     }
   };
+
+  // #13 Interactive AcroForm helpers
+  const inspectPdfForForms = useCallback(async (bytes: Uint8Array, name: string) => {
+    setBusyLabel("Scanning AcroForm fields...");
+    setStatusBanner(null);
+    try {
+      const fields = await extractPdfFormFields(bytes);
+      const initialVals: Record<string, string | boolean> = {};
+      for (const f of fields) {
+        initialVals[f.name] = f.value;
+      }
+      setFormFileName(name);
+      setFormPdfBytes(bytes);
+      setFormFields(fields);
+      setFormValues(initialVals);
+      setStatusBanner({
+        tone: "success",
+        text:
+          fields.length > 0
+            ? `Found ${fields.length} fillable form field(s) in ${name}`
+            : `No interactive AcroForm fields detected in ${name}`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Failed to inspect PDF form",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  }, []);
+
+  const handleSaveFilledForm = async () => {
+    if (!formPdfBytes) return;
+    setBusyLabel("Saving filled PDF form...");
+    try {
+      const outBytes = await fillPdfFormFields(formPdfBytes, formValues, flattenForm);
+      const blob = new Blob([new Uint8Array(outBytes)], { type: "application/pdf" });
+      triggerDownload(
+        blob,
+        formFileName
+          ? formFileName.replace(/\.pdf$/i, "_filled.pdf")
+          : "zeroframes_filled_form.pdf"
+      );
+      setStatusBanner({
+        tone: "success",
+        text: flattenForm
+          ? "Saved & flattened read-only PDF form."
+          : "Saved editable filled PDF form.",
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Could not save form values",
+      });
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  // #14 Side-by-Side PDF Visual & Word Diff runner
+  const runPdfDiffComparison = useCallback(
+    async (
+      docA: { name: string; bytes: Uint8Array },
+      docB: { name: string; bytes: Uint8Array },
+      pageIdx: number
+    ) => {
+      setBusyLabel(`Comparing Page ${pageIdx + 1}...`);
+      setStatusBanner(null);
+      const proxyA = await loadPdfDocumentProxy(docA.bytes);
+      const proxyB = await loadPdfDocumentProxy(docB.bytes);
+      try {
+        const totalMax = Math.max(proxyA.numPages, proxyB.numPages);
+        setDiffPageCount(totalMax);
+        const safeIdxA = Math.min(pageIdx, Math.max(0, proxyA.numPages - 1));
+        const safeIdxB = Math.min(pageIdx, Math.max(0, proxyB.numPages - 1));
+
+        const [renderA, renderB, textA, textB] = await Promise.all([
+          renderPdfPageToBlob(proxyA, safeIdxA, { scale: 1.25, mimeType: "image/png" }),
+          renderPdfPageToBlob(proxyB, safeIdxB, { scale: 1.25, mimeType: "image/png" }),
+          extractPdfPageText(proxyA, safeIdxA),
+          extractPdfPageText(proxyB, safeIdxB),
+        ]);
+
+        const urlA = createUrl(renderA.blob);
+        const urlB = createUrl(renderB.blob);
+
+        // Compute pixel difference map on normalized dimensions
+        const [bmpA, bmpB] = await Promise.all([
+          createImageBitmap(renderA.blob),
+          createImageBitmap(renderB.blob),
+        ]);
+        const w = Math.max(bmpA.width, bmpB.width);
+        const h = Math.max(bmpA.height, bmpB.height);
+        const cA = document.createElement("canvas");
+        const cB = document.createElement("canvas");
+        cA.width = w;
+        cA.height = h;
+        cB.width = w;
+        cB.height = h;
+        const ctxA = cA.getContext("2d")!;
+        const ctxB = cB.getContext("2d")!;
+        ctxA.fillStyle = "#ffffff";
+        ctxA.fillRect(0, 0, w, h);
+        ctxA.drawImage(bmpA, 0, 0);
+        ctxB.fillStyle = "#ffffff";
+        ctxB.fillRect(0, 0, w, h);
+        ctxB.drawImage(bmpB, 0, 0);
+        bmpA.close();
+        bmpB.close();
+
+        const pixDiff = computePixelDiffMap(
+          ctxA.getImageData(0, 0, w, h).data,
+          ctxB.getImageData(0, 0, w, h).data,
+          w,
+          h
+        );
+        const diffCanvas = document.createElement("canvas");
+        diffCanvas.width = w;
+        diffCanvas.height = h;
+        diffCanvas
+          .getContext("2d")!
+          .putImageData(
+            new ImageData(new Uint8ClampedArray(pixDiff.diffRgba), w, h),
+            0,
+            0
+          );
+        const overlayBlob = await new Promise<Blob>((resolve, reject) => {
+          diffCanvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error("Diff overlay failed"))),
+            "image/png"
+          );
+        });
+        const overlayUrl = createUrl(overlayBlob);
+        const wordRes = computeWordDiff(textA, textB);
+
+        setDiffLeftUrl((prev) => {
+          if (prev) revokeUrl(prev);
+          return urlA;
+        });
+        setDiffRightUrl((prev) => {
+          if (prev) revokeUrl(prev);
+          return urlB;
+        });
+        setDiffOverlayUrl((prev) => {
+          if (prev) revokeUrl(prev);
+          return overlayUrl;
+        });
+        setDiffChangedPercent(pixDiff.changedPercent);
+        setDiffWordResult(wordRes);
+      } catch (err) {
+        setStatusBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "PDF diff failed",
+        });
+      } finally {
+        await disposePdfDocumentProxy(proxyA);
+        await disposePdfDocumentProxy(proxyB);
+        setBusyLabel(null);
+      }
+    },
+    [createUrl, revokeUrl]
+  );
 
   const handleExportPdfToImages = async () => {
     if (pages.length === 0) return;
@@ -844,28 +1084,56 @@ export function PdfEditorModule() {
     <div className="space-y-5">
       {/* Top Mode Toggle + Busy / Status Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-[#060606] border border-white/10 rounded-2xl p-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             onClick={() => setWorkspaceMode("editor")}
-            className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
               workspaceMode === "editor"
                 ? "bg-cyan-400 text-black shadow-[0_0_18px_rgba(34,211,238,0.25)]"
                 : "text-white/60 hover:text-white"
             }`}
           >
             <FileText className="w-4 h-4" />
-            PDF Viewer, Editor & Page Manager
+            PDF Editor & Pages
           </button>
           <button
             onClick={() => setWorkspaceMode("images-to-pdf")}
-            className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
               workspaceMode === "images-to-pdf"
                 ? "bg-cyan-400 text-black shadow-[0_0_18px_rgba(34,211,238,0.25)]"
                 : "text-white/60 hover:text-white"
             }`}
           >
             <Images className="w-4 h-4" />
-            Images → PDF Builder
+            Images → PDF
+          </button>
+          <button
+            onClick={() => {
+              setWorkspaceMode("forms");
+              if (!formPdfBytes && sourceDocsRef.current.size > 0) {
+                const firstDoc = Array.from(sourceDocsRef.current.values())[0];
+                if (firstDoc) void inspectPdfForForms(firstDoc.bytes, firstDoc.name);
+              }
+            }}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+              workspaceMode === "forms"
+                ? "bg-cyan-400 text-black shadow-[0_0_18px_rgba(34,211,238,0.25)]"
+                : "text-white/60 hover:text-white"
+            }`}
+          >
+            <ClipboardList className="w-4 h-4" />
+            Form Filler
+          </button>
+          <button
+            onClick={() => setWorkspaceMode("diff")}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all ${
+              workspaceMode === "diff"
+                ? "bg-cyan-400 text-black shadow-[0_0_18px_rgba(34,211,238,0.25)]"
+                : "text-white/60 hover:text-white"
+            }`}
+          >
+            <GitCompare className="w-4 h-4" />
+            Compare / Diff
           </button>
         </div>
 
@@ -889,8 +1157,391 @@ export function PdfEditorModule() {
         )}
       </div>
 
-      {/* MODE 2: Images -> PDF Builder */}
-      {workspaceMode === "images-to-pdf" ? (
+      {/* MODE 3: Interactive AcroForm Filler (#13) */}
+      {workspaceMode === "forms" ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
+              <ClipboardList className="w-4 h-4 text-cyan-400" />
+              Interactive Form Filler
+            </h2>
+            <p className="text-xs text-white/55">
+              Detects AcroForm inputs, checkboxes, dropdowns, and radio groups natively in browser memory via <code className="text-cyan-300">pdf-lib</code>.
+            </p>
+
+            <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-white/25 hover:border-cyan-400 text-xs text-white flex items-center justify-center gap-2 cursor-pointer transition-colors">
+              <FilePlus2 className="w-4 h-4 text-cyan-400" />
+              <span>{formFileName ? `Change Form (${formFileName})` : "Upload Fillable PDF"}</span>
+              <input
+                type="file"
+                accept="application/pdf,.pdf"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const bytes = new Uint8Array(await file.arrayBuffer());
+                  await inspectPdfForForms(bytes, file.name);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+
+            {sourceDocsRef.current.size > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const firstDoc = Array.from(sourceDocsRef.current.values())[0];
+                  if (firstDoc) void inspectPdfForForms(firstDoc.bytes, firstDoc.name);
+                }}
+                className="w-full py-2 px-3 rounded-xl text-xs font-medium bg-white/5 border border-white/15 text-white hover:border-cyan-400/50 hover:text-cyan-300 transition-colors"
+              >
+                Load Active Editor PDF
+              </button>
+            )}
+
+            <label className="flex items-center justify-between text-xs text-white/80 cursor-pointer pt-2 border-t border-white/10">
+              <span>Flatten Fields (Lock for Print/Share)</span>
+              <input
+                type="checkbox"
+                checked={flattenForm}
+                onChange={(e) => setFlattenForm(e.target.checked)}
+                className="w-4 h-4 accent-cyan-400 rounded"
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={handleSaveFilledForm}
+              disabled={!formPdfBytes || formFields.length === 0 || Boolean(busyLabel)}
+              className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
+            >
+              <Download className="w-4 h-4" />
+              Save Filled PDF
+            </button>
+          </div>
+
+          <div className="lg:col-span-8 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
+            {formFields.length === 0 ? (
+              <div className="py-12 text-center space-y-2">
+                <ClipboardList className="w-8 h-8 text-cyan-400/70 mx-auto" />
+                <p className="text-sm font-medium text-white">
+                  {formPdfBytes
+                    ? "No AcroForm fields found inside this PDF"
+                    : "Upload a fillable PDF form to inspect and edit its fields"}
+                </p>
+                <p className="text-xs text-white/50">
+                  Flat scanned PDFs without form dictionaries can still be filled using the Text & Signature tools in the PDF Editor tab or parsed via Local OCR.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-cyan-300 font-mono">
+                    {formFields.length} Detected Form Fields
+                  </h3>
+                  <span className="text-xs text-white/45">{formFileName}</span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {formFields.map((field) => {
+                    const currentVal = formValues[field.name];
+                    return (
+                      <div
+                        key={field.name}
+                        className="bg-black border border-white/15 rounded-xl p-3 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-medium text-white truncate">
+                            {field.name}
+                          </label>
+                          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/15 text-cyan-300">
+                            {field.kind}
+                          </span>
+                        </div>
+
+                        {field.kind === "checkbox" ? (
+                          <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer pt-1">
+                            <input
+                              type="checkbox"
+                              disabled={field.readOnly}
+                              checked={Boolean(currentVal)}
+                              onChange={(e) =>
+                                setFormValues((prev) => ({
+                                  ...prev,
+                                  [field.name]: e.target.checked,
+                                }))
+                              }
+                              className="w-4 h-4 accent-cyan-400"
+                            />
+                            <span>{Boolean(currentVal) ? "Checked" : "Unchecked"}</span>
+                          </label>
+                        ) : field.kind === "dropdown" ||
+                          field.kind === "radio" ||
+                          field.kind === "optionlist" ? (
+                          <select
+                            disabled={field.readOnly}
+                            value={String(currentVal ?? "")}
+                            onChange={(e) =>
+                              setFormValues((prev) => ({
+                                ...prev,
+                                [field.name]: e.target.value,
+                              }))
+                            }
+                            className="w-full bg-[#060606] border border-white/20 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400"
+                          >
+                            <option value="">-- Select --</option>
+                            {(field.options ?? []).map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : field.multiline ? (
+                          <textarea
+                            rows={2}
+                            disabled={field.readOnly}
+                            value={String(currentVal ?? "")}
+                            onChange={(e) =>
+                              setFormValues((prev) => ({
+                                ...prev,
+                                [field.name]: e.target.value,
+                              }))
+                            }
+                            className="w-full bg-[#060606] border border-white/20 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400"
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            disabled={field.readOnly}
+                            value={String(currentVal ?? "")}
+                            onChange={(e) =>
+                              setFormValues((prev) => ({
+                                ...prev,
+                                [field.name]: e.target.value,
+                              }))
+                            }
+                            className="w-full bg-[#060606] border border-white/20 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : workspaceMode === "diff" ? (
+        /* MODE 4: Side-by-Side PDF Visual & Word Diff (#14) */
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-mono uppercase text-white/60">
+                  Document A (Original / Baseline)
+                </span>
+                {diffFileA && (
+                  <span className="text-xs font-mono text-cyan-300 truncate max-w-[180px]">
+                    {diffFileA.name}
+                  </span>
+                )}
+              </div>
+              <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-white/25 hover:border-cyan-400 text-xs text-white flex items-center justify-center gap-2 cursor-pointer">
+                <FilePlus2 className="w-4 h-4 text-cyan-400" />
+                <span>{diffFileA ? "Replace PDF A" : "Select Baseline PDF A"}</span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const bytes = new Uint8Array(await file.arrayBuffer());
+                    const nextA = { name: file.name, bytes };
+                    setDiffFileA(nextA);
+                    setDiffPageIndex(0);
+                    if (diffFileB) void runPdfDiffComparison(nextA, diffFileB, 0);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-mono uppercase text-white/60">
+                  Document B (Revised / Updated)
+                </span>
+                {diffFileB && (
+                  <span className="text-xs font-mono text-cyan-300 truncate max-w-[180px]">
+                    {diffFileB.name}
+                  </span>
+                )}
+              </div>
+              <label className="w-full py-2.5 px-3 rounded-xl border border-dashed border-white/25 hover:border-cyan-400 text-xs text-white flex items-center justify-center gap-2 cursor-pointer">
+                <FilePlus2 className="w-4 h-4 text-cyan-400" />
+                <span>{diffFileB ? "Replace PDF B" : "Select Revised PDF B"}</span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const bytes = new Uint8Array(await file.arrayBuffer());
+                    const nextB = { name: file.name, bytes };
+                    setDiffFileB(nextB);
+                    setDiffPageIndex(0);
+                    if (diffFileA) void runPdfDiffComparison(diffFileA, nextB, 0);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          {diffFileA && diffFileB && (
+            <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 flex-wrap text-xs">
+                  <span className="font-semibold text-white">
+                    Page {diffPageIndex + 1} of {Math.max(1, diffPageCount)}
+                  </span>
+                  {diffChangedPercent !== null && (
+                    <span className="px-2.5 py-1 rounded-lg bg-cyan-400/15 border border-cyan-400/40 font-mono text-cyan-300">
+                      Visual Pixel Delta: {diffChangedPercent}%
+                    </span>
+                  )}
+                  {diffWordResult && (
+                    <span className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 font-mono text-white">
+                      Word Match: {diffWordResult.similarityPercent}% (+
+                      {diffWordResult.addedCount} / -{diffWordResult.removedCount})
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={diffPageIndex <= 0 || Boolean(busyLabel)}
+                    onClick={() => {
+                      const next = Math.max(0, diffPageIndex - 1);
+                      setDiffPageIndex(next);
+                      void runPdfDiffComparison(diffFileA, diffFileB, next);
+                    }}
+                    className="p-1.5 rounded-lg border border-white/15 text-white/75 hover:border-cyan-400 disabled:opacity-35"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={diffPageIndex >= diffPageCount - 1 || Boolean(busyLabel)}
+                    onClick={() => {
+                      const next = Math.min(diffPageCount - 1, diffPageIndex + 1);
+                      setDiffPageIndex(next);
+                      void runPdfDiffComparison(diffFileA, diffFileB, next);
+                    }}
+                    className="p-1.5 rounded-lg border border-white/15 text-white/75 hover:border-cyan-400 disabled:opacity-35"
+                  >
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Visual Side-by-Side + Cyan Pixel Diff Map */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                {diffLeftUrl && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-mono text-white/55">
+                      PDF A (Baseline)
+                    </span>
+                    <div className="bg-black border border-white/15 rounded-xl p-2 flex justify-center">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={diffLeftUrl}
+                        alt="PDF A page"
+                        className="max-h-[420px] w-auto object-contain rounded"
+                      />
+                    </div>
+                  </div>
+                )}
+                {diffRightUrl && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-mono text-white/55">
+                      PDF B (Revised)
+                    </span>
+                    <div className="bg-black border border-white/15 rounded-xl p-2 flex justify-center">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={diffRightUrl}
+                        alt="PDF B page"
+                        className="max-h-[420px] w-auto object-contain rounded"
+                      />
+                    </div>
+                  </div>
+                )}
+                {diffOverlayUrl && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-mono text-cyan-300">
+                      Cyan Pixel Diff Map
+                    </span>
+                    <div className="bg-black border border-cyan-400/40 rounded-xl p-2 flex justify-center">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={diffOverlayUrl}
+                        alt="Pixel diff map"
+                        className="max-h-[420px] w-auto object-contain rounded"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Word-by-Word Text Diff */}
+              {diffWordResult && (
+                <div className="bg-black border border-white/15 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-white flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
+                      Extracted Text & Word-by-Word Diff
+                    </span>
+                    <span className="text-white/50 font-mono">
+                      Cyan highlight = Added • Strikethrough = Removed
+                    </span>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto text-xs leading-relaxed font-mono text-white/80 space-x-1">
+                    {diffWordResult.tokens.length === 0 ? (
+                      <span className="text-white/45">
+                        No selectable text detected on this page (scan/bitmap — rely on Cyan Pixel Diff Map above or run Local OCR).
+                      </span>
+                    ) : (
+                      diffWordResult.tokens.map((tok, i) =>
+                        tok.type === "equal" ? (
+                          <span key={i}>{tok.text} </span>
+                        ) : tok.type === "added" ? (
+                          <span
+                            key={i}
+                            className="bg-cyan-400/25 border border-cyan-400/50 text-cyan-200 px-1 rounded"
+                          >
+                            {tok.text}{" "}
+                          </span>
+                        ) : (
+                          <span
+                            key={i}
+                            className="bg-white/10 border border-white/25 text-white/55 line-through px-1 rounded"
+                          >
+                            {tok.text}{" "}
+                          </span>
+                        )
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : workspaceMode === "images-to-pdf" ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white">
@@ -1741,7 +2392,7 @@ export function PdfEditorModule() {
                   value={compressLevel}
                   onChange={(e) =>
                     setCompressLevel(
-                      e.target.value as "lossless" | "medium" | "extreme"
+                      e.target.value as "lossless" | "medium" | "extreme" | "budget"
                     )
                   }
                   className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-cyan-400 focus:outline-none"
@@ -1749,7 +2400,26 @@ export function PdfEditorModule() {
                   <option value="lossless">Lossless Stream & Metadata Strip</option>
                   <option value="medium">Medium Compression (135 DPI)</option>
                   <option value="extreme">Extreme Shrink (96 DPI)</option>
+                  <option value="budget">Fit Under Target Size (MB)</option>
                 </select>
+                {compressLevel === "budget" && (
+                  <div className="flex items-center justify-between gap-2 bg-black border border-cyan-400/30 rounded-lg px-2.5 py-1.5 text-xs">
+                    <span className="text-white/65">Max MB</span>
+                    <input
+                      type="number"
+                      min={0.1}
+                      max={100}
+                      step={0.5}
+                      value={targetPdfBudgetMb}
+                      onChange={(e) =>
+                        setTargetPdfBudgetMb(
+                          Math.max(0.1, Number(e.target.value) || 2)
+                        )
+                      }
+                      className="w-20 bg-[#060606] border border-white/20 rounded px-2 py-0.5 font-mono text-cyan-300 text-right"
+                    />
+                  </div>
+                )}
                 <button
                   onClick={handleCompressPdf}
                   disabled={Boolean(busyLabel)}

@@ -16,6 +16,10 @@ import {
 } from "lucide-react";
 import type { QueueItem } from "@/types/studio";
 import type { ResizeMode, TargetImageFormat } from "@/lib/image/convertImageServer";
+import {
+  convertImageFileClient,
+  decodeImageFileClient,
+} from "@/lib/image/convertImageClient";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { QueueItemCard } from "@/components/shared/QueueItemCard";
 import { BeforeAfterSlider } from "@/components/shared/BeforeAfterSlider";
@@ -52,17 +56,23 @@ const OUTPUT_FORMATS: {
   { id: "ico", label: "ICO", desc: "Multi-res favicon & app icon" },
 ];
 
+const SERVER_UPLOAD_SAFE_BYTES = 3.8 * 1024 * 1024;
+
 const ACCEPTED_IMAGE_TYPES = {
   "image/jpeg": [".jpg", ".jpeg"],
+  "image/jpg": [".jpg", ".jpeg"],
   "image/png": [".png"],
   "image/webp": [".webp"],
   "image/avif": [".avif"],
   "image/bmp": [".bmp"],
+  "image/x-ms-bmp": [".bmp"],
   "image/tiff": [".tif", ".tiff"],
   "image/x-icon": [".ico"],
   "image/vnd.microsoft.icon": [".ico"],
   "image/heic": [".heic"],
   "image/heif": [".heif"],
+  "image/heic-sequence": [".heic"],
+  "image/heif-sequence": [".heif"],
 };
 
 export function ImageConverterModule() {
@@ -88,16 +98,16 @@ export function ImageConverterModule() {
   const batchCancelledRef = useRef<boolean>(false);
   const activeItemIdsRef = useRef<Set<string>>(new Set());
 
-  // Generate browser-compatible preview URL (handles HEIC/TIFF via quick server preview)
+  // Generate browser-compatible preview URL (handles HEIC/TIFF/large mobile photos via server or client fallback)
   const ensureBrowserPreview = useCallback(
     async (
       file: File,
       fallbackUrl: string
     ): Promise<{ url: string; w?: number; h?: number }> => {
       const ext = getFileExtension(file.name);
-      const needsServerPreview = ["heic", "heif", "tif", "tiff"].includes(ext);
+      const needsSpecialPreview = ["heic", "heif", "tif", "tiff"].includes(ext);
 
-      if (!needsServerPreview) {
+      if (!needsSpecialPreview) {
         return new Promise((resolve) => {
           const img = new window.Image();
           img.onload = () =>
@@ -106,27 +116,48 @@ export function ImageConverterModule() {
               w: img.naturalWidth,
               h: img.naturalHeight,
             });
-          img.onerror = () => resolve({ url: fallbackUrl });
+          img.onerror = async () => {
+            try {
+              const decoded = await decodeImageFileClient(file);
+              const previewUrl = createUrl(decoded.previewBlob);
+              revokeUrl(fallbackUrl);
+              resolve({ url: previewUrl, w: decoded.width, h: decoded.height });
+            } catch {
+              resolve({ url: fallbackUrl });
+            }
+          };
           img.src = fallbackUrl;
         });
       }
 
+      if (file.size <= SERVER_UPLOAD_SAFE_BYTES) {
+        try {
+          const fd = new FormData();
+          fd.append("file", file);
+          fd.append("targetFormat", "webp");
+          fd.append("quality", "80");
+          const res = await fetch("/api/image/convert", {
+            method: "POST",
+            body: fd,
+          });
+          if (res.ok) {
+            const w = Number(res.headers.get("X-Image-Width")) || undefined;
+            const h = Number(res.headers.get("X-Image-Height")) || undefined;
+            const blob = await res.blob();
+            const previewUrl = createUrl(blob);
+            revokeUrl(fallbackUrl);
+            return { url: previewUrl, w, h };
+          }
+        } catch {
+          // Fall through to client decoder
+        }
+      }
+
       try {
-        const fd = new FormData();
-        fd.append("file", file);
-        fd.append("targetFormat", "webp");
-        fd.append("quality", "80");
-        const res = await fetch("/api/image/convert", {
-          method: "POST",
-          body: fd,
-        });
-        if (!res.ok) return { url: fallbackUrl };
-        const w = Number(res.headers.get("X-Image-Width")) || undefined;
-        const h = Number(res.headers.get("X-Image-Height")) || undefined;
-        const blob = await res.blob();
-        const previewUrl = createUrl(blob);
+        const decoded = await decodeImageFileClient(file);
+        const previewUrl = createUrl(decoded.previewBlob);
         revokeUrl(fallbackUrl);
-        return { url: previewUrl, w, h };
+        return { url: previewUrl, w: decoded.width, h: decoded.height };
       } catch {
         return { url: fallbackUrl };
       }
@@ -251,60 +282,100 @@ export function ImageConverterModule() {
       );
 
       try {
-        const fd = new FormData();
-        fd.append("file", item.file);
-        fd.append("targetFormat", targetFormat);
-        fd.append("quality", String(quality));
-        fd.append("resizeMode", resizeMode);
-        if (resizeMode === "pixels") {
-          if (widthPx) fd.append("width", widthPx);
-          if (heightPx) fd.append("height", heightPx);
-        } else if (resizeMode === "percent") {
-          fd.append("scalePercent", String(scalePercent));
-        }
-        fd.append("lockAspectRatio", String(lockAspectRatio));
-        fd.append("stripExif", String(stripExif));
-
-        setItems((prev) =>
-          prev.map((it) => (it.id === item.id ? { ...it, progress: 55 } : it))
-        );
-
-        const res = await fetch("/api/image/convert", {
-          method: "POST",
-          body: fd,
-          signal: controller.signal,
-        });
-
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({}));
-          throw new Error(errJson.error || `HTTP ${res.status}`);
-        }
-
-        const outWidth = Number(res.headers.get("X-Image-Width")) || undefined;
-        const outHeight = Number(res.headers.get("X-Image-Height")) || undefined;
-        const outExt = res.headers.get("X-Output-Extension") || targetFormat;
-        const outBlob = await res.blob();
-
-        // Generate browser-displayable URL without leaking intermediate ObjectURLs
+        let outWidth: number | undefined;
+        let outHeight: number | undefined;
+        let outExt: string = targetFormat;
+        let outBlob: Blob;
         let displayUrl: string | null = null;
-        if (outExt === "tiff") {
-          const previewFd = new FormData();
-          previewFd.append(
-            "file",
-            new File([outBlob], "out.tiff", { type: "image/tiff" })
-          );
-          previewFd.append("targetFormat", "webp");
-          previewFd.append("quality", "90");
-          const prevRes = await fetch("/api/image/convert", {
-            method: "POST",
-            body: previewFd,
-          }).catch(() => null);
-          if (prevRes && prevRes.ok) {
-            displayUrl = createUrl(await prevRes.blob());
+        let usedServer = false;
+
+        if (item.file.size <= SERVER_UPLOAD_SAFE_BYTES) {
+          try {
+            const fd = new FormData();
+            fd.append("file", item.file);
+            fd.append("targetFormat", targetFormat);
+            fd.append("quality", String(quality));
+            fd.append("resizeMode", resizeMode);
+            if (resizeMode === "pixels") {
+              if (widthPx) fd.append("width", widthPx);
+              if (heightPx) fd.append("height", heightPx);
+            } else if (resizeMode === "percent") {
+              fd.append("scalePercent", String(scalePercent));
+            }
+            fd.append("lockAspectRatio", String(lockAspectRatio));
+            fd.append("stripExif", String(stripExif));
+
+            setItems((prev) =>
+              prev.map((it) => (it.id === item.id ? { ...it, progress: 55 } : it))
+            );
+
+            const res = await fetch("/api/image/convert", {
+              method: "POST",
+              body: fd,
+              signal: controller.signal,
+            });
+
+            if (!res.ok) {
+              const errJson = await res.json().catch(() => ({}));
+              throw new Error(errJson.error || `HTTP ${res.status}`);
+            }
+
+            outWidth = Number(res.headers.get("X-Image-Width")) || undefined;
+            outHeight = Number(res.headers.get("X-Image-Height")) || undefined;
+            outExt = res.headers.get("X-Output-Extension") || targetFormat;
+            outBlob = await res.blob();
+            usedServer = true;
+
+            if (outExt === "tiff") {
+              const previewFd = new FormData();
+              previewFd.append(
+                "file",
+                new File([outBlob], "out.tiff", { type: "image/tiff" })
+              );
+              previewFd.append("targetFormat", "webp");
+              previewFd.append("quality", "90");
+              const prevRes = await fetch("/api/image/convert", {
+                method: "POST",
+                body: previewFd,
+              }).catch(() => null);
+              if (prevRes && prevRes.ok) {
+                displayUrl = createUrl(await prevRes.blob());
+              }
+            }
+            if (!displayUrl) {
+              displayUrl = createUrl(outBlob);
+            }
+          } catch (serverErr) {
+            if (controller.signal.aborted) throw serverErr;
           }
         }
-        if (!displayUrl) {
-          displayUrl = createUrl(outBlob);
+
+        if (!usedServer) {
+          setItems((prev) =>
+            prev.map((it) =>
+              it.id === item.id
+                ? {
+                    ...it,
+                    progress: 60,
+                    statusText: "Optimizing locally in browser...",
+                  }
+                : it
+            )
+          );
+          const clientResult = await convertImageFileClient(item.file, {
+            targetFormat,
+            quality,
+            resizeMode,
+            width: widthPx ? Number(widthPx) : undefined,
+            height: heightPx ? Number(heightPx) : undefined,
+            scalePercent,
+            lockAspectRatio,
+          });
+          outBlob = clientResult.blob;
+          outWidth = clientResult.width;
+          outHeight = clientResult.height;
+          outExt = clientResult.extension;
+          displayUrl = createUrl(clientResult.previewBlob);
         }
 
         const outFilename = replaceExtension(item.file.name, outExt);
@@ -317,9 +388,9 @@ export function ImageConverterModule() {
               ...it,
               status: "completed",
               progress: 100,
-              outputBlob: outBlob,
+              outputBlob: outBlob!,
               outputUrl: displayUrl!,
-              outputSize: outBlob.size,
+              outputSize: outBlob!.size,
               outputFilename: outFilename,
               statusText:
                 outWidth && outHeight ? `${outWidth} × ${outHeight}px` : "Ready",
@@ -465,7 +536,7 @@ export function ImageConverterModule() {
               <Sliders className="w-4 h-4 text-cyan-400" />
               Output Settings
             </h2>
-            <span className="text-[13px] font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 px-2 py-0.5 rounded">
+            <span className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 px-2 py-0.5 rounded">
               Sharp Engine
             </span>
           </div>
@@ -494,7 +565,7 @@ export function ImageConverterModule() {
                 );
               })}
             </div>
-            <p className="text-[13px] text-white/45">
+            <p className="text-xs text-white/45">
               {OUTPUT_FORMATS.find((f) => f.id === targetFormat)?.desc}
             </p>
           </div>
@@ -535,7 +606,7 @@ export function ImageConverterModule() {
                   key={preset.val}
                   disabled={targetFormat === "bmp"}
                   onClick={() => setQuality(preset.val)}
-                  className={`text-[12px] font-mono px-2 py-1 rounded border transition-colors ${
+                  className={`text-xs font-mono px-2 py-1 rounded border transition-colors ${
                     quality === preset.val
                       ? preset.val === 100
                         ? "bg-amber-400/15 border-amber-400/50 text-amber-300"
@@ -556,7 +627,7 @@ export function ImageConverterModule() {
                 <Maximize2 className="w-3.5 h-3.5 text-cyan-400" />
                 Resize Mode
               </label>
-              <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[13px]">
+              <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-xs">
                 {(
                   [
                     { id: "none", label: "Original" },
@@ -583,7 +654,7 @@ export function ImageConverterModule() {
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
                   <div className="flex-1">
-                    <span className="text-[12px] font-mono text-white/45 block mb-1">
+                    <span className="text-xs font-mono text-white/45 block mb-1">
                       WIDTH (PX)
                     </span>
                     <input
@@ -623,7 +694,7 @@ export function ImageConverterModule() {
                   </button>
 
                   <div className="flex-1">
-                    <span className="text-[12px] font-mono text-white/45 block mb-1">
+                    <span className="text-xs font-mono text-white/45 block mb-1">
                       HEIGHT (PX)
                     </span>
                     <input
@@ -641,7 +712,7 @@ export function ImageConverterModule() {
                     />
                   </div>
                 </div>
-                <p className="text-[13px] text-white/45">
+                <p className="text-xs text-white/45">
                   {lockAspectRatio
                     ? "Proportions locked — images fit cleanly without distortion."
                     : "Unlocked — images stretch to exact W × H pixels."}
@@ -669,7 +740,7 @@ export function ImageConverterModule() {
                     <button
                       key={pct}
                       onClick={() => setScalePercent(pct)}
-                      className={`flex-1 py-1 rounded text-[12px] font-mono border ${
+                      className={`flex-1 py-1 rounded text-xs font-mono border ${
                         scalePercent === pct
                           ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
                           : "bg-black border-white/10 text-white/50 hover:text-white"
@@ -696,7 +767,7 @@ export function ImageConverterModule() {
                   <span className="text-xs font-medium text-white block">
                     Strip EXIF & GPS Metadata
                   </span>
-                  <span className="text-[13px] text-white/45">
+                  <span className="text-xs text-white/45">
                     Auto-orients rotation, removes camera & location tags
                   </span>
                 </div>
@@ -834,8 +905,8 @@ export function ImageConverterModule() {
 
       {/* Interactive Before / After Visual Comparison Modal */}
       {inspectItem && inspectItem.inputUrl && inspectItem.outputUrl && (
-        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-4">
+          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full p-5 space-y-4 shadow-2xl animate-zf-scale-in">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />

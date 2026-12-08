@@ -2,11 +2,83 @@
 
 import type { PDFDocumentProxy } from "pdfjs-dist";
 
-let pdfjsPromise: Promise<typeof import("pdfjs-dist")> | null = null;
+const MAX_MOBILE_SAFE_CANVAS_PIXELS = 12_500_000;
+
+let pdfjsPromise: Promise<typeof import("pdfjs-dist/legacy/build/pdf.mjs")> | null =
+  null;
+
+function installMobilePdfPolyfills() {
+  const promiseCtor = Promise as typeof Promise & {
+    withResolvers?: <T>() => {
+      promise: Promise<T>;
+      resolve: (value: T | PromiseLike<T>) => void;
+      reject: (reason?: unknown) => void;
+    };
+  };
+
+  if (typeof promiseCtor.withResolvers !== "function") {
+    Object.defineProperty(Promise, "withResolvers", {
+      configurable: true,
+      writable: true,
+      value: function withResolvers<T>() {
+        let resolve!: (value: T | PromiseLike<T>) => void;
+        let reject!: (reason?: unknown) => void;
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        return { promise, resolve, reject };
+      },
+    });
+  }
+
+  const defineInsertHelpers = (proto: object) => {
+    const target = proto as Record<string, unknown>;
+    if (typeof target.getOrInsert !== "function") {
+      Object.defineProperty(proto, "getOrInsert", {
+        configurable: true,
+        writable: true,
+        value: function getOrInsert(
+          this: Map<unknown, unknown> | WeakMap<object, unknown>,
+          key: unknown,
+          defaultValue: unknown
+        ) {
+          if (this.has(key as never)) {
+            return this.get(key as never);
+          }
+          this.set(key as never, defaultValue);
+          return defaultValue;
+        },
+      });
+    }
+    if (typeof target.getOrInsertComputed !== "function") {
+      Object.defineProperty(proto, "getOrInsertComputed", {
+        configurable: true,
+        writable: true,
+        value: function getOrInsertComputed(
+          this: Map<unknown, unknown> | WeakMap<object, unknown>,
+          key: unknown,
+          callbackfn: (key: unknown) => unknown
+        ) {
+          if (this.has(key as never)) {
+            return this.get(key as never);
+          }
+          const value = callbackfn(key);
+          this.set(key as never, value);
+          return value;
+        },
+      });
+    }
+  };
+
+  if (typeof Map !== "undefined") defineInsertHelpers(Map.prototype);
+  if (typeof WeakMap !== "undefined") defineInsertHelpers(WeakMap.prototype);
+}
 
 export async function getPdfJs() {
   if (!pdfjsPromise) {
-    pdfjsPromise = import("pdfjs-dist").then((mod) => {
+    installMobilePdfPolyfills();
+    pdfjsPromise = import("pdfjs-dist/legacy/build/pdf.mjs").then((mod) => {
       mod.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.min.mjs";
       return mod;
     });
@@ -47,7 +119,12 @@ export async function renderPdfPageToBlob(
     (((baseRotation + (options.addedRotationDeg || 0)) % 360) + 360) % 360;
 
   const baseViewport = page.getViewport({ scale: 1, rotation: totalRotation });
-  const scale = options.scale ?? 1.5;
+  const requestedScale = options.scale ?? 1.5;
+  const maxSafeScale = Math.sqrt(
+    MAX_MOBILE_SAFE_CANVAS_PIXELS /
+      Math.max(1, baseViewport.width * baseViewport.height)
+  );
+  const scale = Math.max(0.2, Math.min(requestedScale, maxSafeScale));
   const viewport = page.getViewport({ scale, rotation: totalRotation });
 
   const canvas = document.createElement("canvas");
@@ -111,12 +188,20 @@ export async function normalizeImageFileForPdf(
       };
     }
 
+    const area = Math.max(1, img.naturalWidth * img.naturalHeight);
+    const downscale =
+      area > MAX_MOBILE_SAFE_CANVAS_PIXELS
+        ? Math.sqrt(MAX_MOBILE_SAFE_CANVAS_PIXELS / area)
+        : 1;
+    const targetW = Math.max(1, Math.round(img.naturalWidth * downscale));
+    const targetH = Math.max(1, Math.round(img.naturalHeight * downscale));
+
     const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
+    canvas.width = targetW;
+    canvas.height = targetH;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas 2D context unavailable");
-    ctx.drawImage(img, 0, 0);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
 
     const pngBlob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
@@ -127,8 +212,8 @@ export async function normalizeImageFileForPdf(
     return {
       bytes: new Uint8Array(await pngBlob.arrayBuffer()),
       mimeType: "image/png",
-      width: img.naturalWidth,
-      height: img.naturalHeight,
+      width: targetW,
+      height: targetH,
     };
   } finally {
     URL.revokeObjectURL(url);

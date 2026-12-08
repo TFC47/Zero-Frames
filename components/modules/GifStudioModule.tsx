@@ -54,7 +54,7 @@ export function GifStudioModule() {
   const { createUrl, revokeUrl } = useObjectUrls();
 
   const [activeTab, setActiveTab] = useState<GifStudioTab>("video-to-gif");
-  const [nativeAvailable, setNativeAvailable] = useState<boolean>(true);
+  const [nativeAvailable, setNativeAvailable] = useState<boolean>(false);
   const [engineMode, setEngineMode] = useState<"hybrid" | "wasm">("hybrid");
 
   // Single-source state
@@ -243,30 +243,50 @@ export function GifStudioModule() {
         if (frames.length === 0) return;
 
         let blob: Blob;
-        if (useServer) {
+        const totalBytes = frames.reduce((acc, f) => acc + f.file.size, 0);
+        if (useServer && totalBytes <= 3.8 * 1024 * 1024) {
           ticker = setInterval(
             () => setProgress((p) => Math.min(92, p + 8)),
             300
           );
-          const fd = new FormData();
-          frames.forEach((f) => fd.append("frames", f.file));
-          fd.append("delays", JSON.stringify(frames.map((f) => f.delayMs)));
-          if (widthPx > 0) fd.append("width", String(widthPx));
-          fd.append("loopCount", String(resolvedLoopCount));
-          fd.append("useTwoPassPalette", String(useTwoPassPalette));
-          fd.append("maxColors", String(maxColors));
-          fd.append("dither", dither);
+          try {
+            const fd = new FormData();
+            frames.forEach((f) => fd.append("frames", f.file));
+            fd.append("delays", JSON.stringify(frames.map((f) => f.delayMs)));
+            if (widthPx > 0) fd.append("width", String(widthPx));
+            fd.append("loopCount", String(resolvedLoopCount));
+            fd.append("useTwoPassPalette", String(useTwoPassPalette));
+            fd.append("maxColors", String(maxColors));
+            fd.append("dither", dither);
 
-          const res = await fetch("/api/gif/frames", {
-            method: "POST",
-            body: fd,
-            signal: controller.signal,
-          });
-          if (!res.ok) {
-            const j = await res.json().catch(() => ({}));
-            throw new Error(j.error || `HTTP ${res.status}`);
+            const res = await fetch("/api/gif/frames", {
+              method: "POST",
+              body: fd,
+              signal: controller.signal,
+            });
+            if (!res.ok) {
+              const j = await res.json().catch(() => ({}));
+              throw new Error(j.error || `HTTP ${res.status}`);
+            }
+            blob = await res.blob();
+          } catch (serverErr) {
+            if (ticker) {
+              clearInterval(ticker);
+              ticker = null;
+            }
+            if (controller.signal.aborted) throw serverErr;
+            const runner = getSharedWasmFfmpeg();
+            blob = await runner.assembleFramesToGif({
+              frames: frames.map((f) => ({ file: f.file, delayMs: f.delayMs })),
+              width: widthPx > 0 ? widthPx : undefined,
+              loopCount: resolvedLoopCount,
+              useTwoPassPalette,
+              maxColors,
+              dither,
+              onProgress: setProgress,
+              signal: controller.signal,
+            });
           }
-          blob = await res.blob();
         } else {
           const runner = getSharedWasmFfmpeg();
           blob = await runner.assembleFramesToGif({
@@ -312,38 +332,9 @@ export function GifStudioModule() {
             }
           : undefined;
 
-      let blob: Blob;
-      if (useServer) {
-        ticker = setInterval(() => setProgress((p) => Math.min(92, p + 8)), 300);
-        const fd = new FormData();
-        fd.append("kind", "gif");
-        fd.append("mode", mode);
-        fd.append("file", sourceFile);
-        if (activeTab === "video-to-gif") {
-          if (startTime > 0) fd.append("startTime", String(startTime));
-          if (endTime > startTime) fd.append("endTime", String(endTime));
-        }
-        fd.append("fps", String(fps));
-        if (widthPx > 0) fd.append("width", String(widthPx));
-        fd.append("loopCount", String(resolvedLoopCount));
-        fd.append("useTwoPassPalette", String(useTwoPassPalette));
-        fd.append("maxColors", String(maxColors));
-        fd.append("dither", dither);
-        if (cropRect) fd.append("crop", JSON.stringify(cropRect));
-
-        const res = await fetch("/api/media/convert", {
-          method: "POST",
-          body: fd,
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          const j = await res.json().catch(() => ({}));
-          throw new Error(j.error || `HTTP ${res.status}`);
-        }
-        blob = await res.blob();
-      } else {
+      const runGifWasm = () => {
         const runner = getSharedWasmFfmpeg();
-        blob = await runner.runSingleFile({
+        return runner.runSingleFile({
           file: sourceFile,
           outputExt: targetExt,
           mimeType: MEDIA_MIME_MAP[targetExt],
@@ -366,6 +357,48 @@ export function GifStudioModule() {
               crop: cropRect,
             }).filter((a) => a !== "-y"),
         });
+      };
+
+      let blob: Blob;
+      if (useServer && sourceFile.size <= 3.8 * 1024 * 1024) {
+        ticker = setInterval(() => setProgress((p) => Math.min(92, p + 8)), 300);
+        try {
+          const fd = new FormData();
+          fd.append("kind", "gif");
+          fd.append("mode", mode);
+          fd.append("file", sourceFile);
+          if (activeTab === "video-to-gif") {
+            if (startTime > 0) fd.append("startTime", String(startTime));
+            if (endTime > startTime) fd.append("endTime", String(endTime));
+          }
+          fd.append("fps", String(fps));
+          if (widthPx > 0) fd.append("width", String(widthPx));
+          fd.append("loopCount", String(resolvedLoopCount));
+          fd.append("useTwoPassPalette", String(useTwoPassPalette));
+          fd.append("maxColors", String(maxColors));
+          fd.append("dither", dither);
+          if (cropRect) fd.append("crop", JSON.stringify(cropRect));
+
+          const res = await fetch("/api/media/convert", {
+            method: "POST",
+            body: fd,
+            signal: controller.signal,
+          });
+          if (!res.ok) {
+            const j = await res.json().catch(() => ({}));
+            throw new Error(j.error || `HTTP ${res.status}`);
+          }
+          blob = await res.blob();
+        } catch (serverErr) {
+          if (ticker) {
+            clearInterval(ticker);
+            ticker = null;
+          }
+          if (controller.signal.aborted) throw serverErr;
+          blob = await runGifWasm();
+        }
+      } else {
+        blob = await runGifWasm();
       }
 
       setOutputExt(targetExt);
@@ -445,7 +478,7 @@ export function GifStudioModule() {
                 <p className="text-xs sm:text-sm font-semibold truncate">
                   {tab.label}
                 </p>
-                <p className="text-[13px] text-white/45 truncate">{tab.sub}</p>
+                <p className="text-xs text-white/45 truncate">{tab.sub}</p>
               </div>
             </button>
           );
@@ -459,7 +492,7 @@ export function GifStudioModule() {
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white">
               GIF Synthesis Controls
             </h2>
-            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[12px] font-mono">
+            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-xs font-mono">
               <button
                 onClick={() => setEngineMode("hybrid")}
                 className={`px-2 py-0.5 rounded ${
@@ -528,7 +561,7 @@ export function GifStudioModule() {
                   <button
                     key={v}
                     onClick={() => setFps(v)}
-                    className={`py-1 rounded text-[12px] font-mono border ${
+                    className={`py-1 rounded text-xs font-mono border ${
                       fps === v
                         ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
                         : "bg-black border-white/10 text-white/50 hover:text-white"
@@ -628,7 +661,7 @@ export function GifStudioModule() {
                       <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                       2-Pass HD Palette (palettegen)
                     </span>
-                    <span className="text-[13px] text-white/45">
+                    <span className="text-xs text-white/45">
                       Eliminates color banding & preserves crisp gradients
                     </span>
                   </div>
@@ -643,7 +676,7 @@ export function GifStudioModule() {
                 {useTwoPassPalette && (
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <span className="text-[12px] font-mono text-white/50 block mb-1">
+                      <span className="text-xs font-mono text-white/50 block mb-1">
                         MAX COLORS
                       </span>
                       <select
@@ -658,7 +691,7 @@ export function GifStudioModule() {
                       </select>
                     </div>
                     <div>
-                      <span className="text-[12px] font-mono text-white/50 block mb-1">
+                      <span className="text-xs font-mono text-white/50 block mb-1">
                         DITHERING
                       </span>
                       <select
@@ -804,6 +837,7 @@ export function GifStudioModule() {
                     autoPlay
                     loop
                     muted
+                    playsInline
                     className="max-h-[52vh] max-w-full rounded-lg shadow-lg"
                   />
                 )}
@@ -897,7 +931,7 @@ export function GifStudioModule() {
                         }}
                         className="bg-black border border-white/15 hover:border-cyan-400/60 rounded-xl p-2.5 space-y-2 transition-all cursor-grab active:cursor-grabbing"
                       >
-                        <div className="flex items-center justify-between text-[13px] font-mono text-white/65">
+                        <div className="flex items-center justify-between text-xs font-mono text-white/65">
                           <span className="flex items-center gap-1">
                             <GripVertical className="w-3.5 h-3.5 text-white/35" />
                             #{idx + 1}
@@ -906,22 +940,25 @@ export function GifStudioModule() {
                             <button
                               onClick={() => moveFrame(idx, idx - 1)}
                               disabled={idx === 0}
-                              className="p-0.5 hover:text-cyan-300 disabled:opacity-30"
+                              aria-label="Move frame backward"
+                              className="p-1.5 rounded hover:bg-white/10 hover:text-cyan-300 disabled:opacity-30"
                             >
-                              <ArrowLeft className="w-3 h-3" />
+                              <ArrowLeft className="w-4 h-4" />
                             </button>
                             <button
                               onClick={() => moveFrame(idx, idx + 1)}
                               disabled={idx === frames.length - 1}
-                              className="p-0.5 hover:text-cyan-300 disabled:opacity-30"
+                              aria-label="Move frame forward"
+                              className="p-1.5 rounded hover:bg-white/10 hover:text-cyan-300 disabled:opacity-30"
                             >
-                              <ArrowRight className="w-3 h-3" />
+                              <ArrowRight className="w-4 h-4" />
                             </button>
                             <button
                               onClick={() => removeFrame(frame.id)}
-                              className="p-0.5 text-white/45 hover:text-white"
+                              aria-label="Remove frame"
+                              className="p-1.5 rounded hover:bg-white/10 text-white/45 hover:text-white"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
@@ -934,7 +971,7 @@ export function GifStudioModule() {
                         />
 
                         <div className="flex items-center justify-between gap-1 pt-0.5">
-                          <span className="text-[12px] text-white/50 flex items-center gap-1">
+                          <span className="text-xs text-white/50 flex items-center gap-1">
                             <Clock className="w-3 h-3 text-cyan-400" /> Delay
                           </span>
                           <div className="flex items-center gap-1">
@@ -954,7 +991,7 @@ export function GifStudioModule() {
                               }}
                               className="w-16 bg-[#060606] border border-white/15 rounded px-1.5 py-0.5 text-xs font-mono text-right text-cyan-300 focus:border-cyan-400 focus:outline-none"
                             />
-                            <span className="text-[12px] font-mono text-white/45">
+                            <span className="text-xs font-mono text-white/45">
                               ms
                             </span>
                           </div>
@@ -1078,6 +1115,7 @@ export function GifStudioModule() {
                         controls
                         muted
                         loop
+                        playsInline
                         onTimeUpdate={(e) =>
                           setCurrentTime(e.currentTarget.currentTime)
                         }
@@ -1109,6 +1147,7 @@ export function GifStudioModule() {
                     autoPlay
                     muted
                     loop
+                    playsInline
                     onTimeUpdate={(e) =>
                       setCurrentTime(e.currentTarget.currentTime)
                     }
@@ -1190,7 +1229,7 @@ export function GifStudioModule() {
                             )
                           )
                         }
-                        className="px-2.5 py-1.5 rounded-lg text-[13px] bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
+                        className="px-2.5 py-1.5 rounded-lg text-xs bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
                       >
                         Use Playhead
                       </button>
@@ -1224,7 +1263,7 @@ export function GifStudioModule() {
                             )
                           )
                         }
-                        className="px-2.5 py-1.5 rounded-lg text-[13px] bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
+                        className="px-2.5 py-1.5 rounded-lg text-xs bg-white/10 text-white/80 hover:bg-cyan-400 hover:text-black font-medium transition-colors"
                       >
                         Use Playhead
                       </button>

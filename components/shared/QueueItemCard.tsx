@@ -72,7 +72,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
   };
 
   return (
-    <div className="bg-[#060606] border border-white/10 hover:border-cyan-400/35 rounded-xl p-3.5 transition-colors">
+    <div className="animate-zf-card bg-[#060606] border border-white/10 hover:border-cyan-400/35 rounded-xl p-3.5 transition-colors">
       <div className="flex items-center gap-3.5 flex-wrap sm:flex-nowrap">
         {renderThumb()}
 
@@ -83,7 +83,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
                 ? item.outputFilename
                 : item.file.name}
             </p>
-            <span className="inline-flex items-center gap-1 text-[13px] font-mono uppercase px-2 py-0.5 rounded-md bg-black border border-white/15 text-white/80">
+            <span className="inline-flex items-center gap-1 text-xs font-mono uppercase px-2 py-0.5 rounded-md bg-black border border-white/15 text-white/80">
               <span>{item.sourceFormat || "RAW"}</span>
               <ArrowRight className="w-3 h-3 text-cyan-400" />
               <span className="text-cyan-300 font-semibold">{item.targetFormat}</span>
@@ -100,7 +100,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
                 </span>
                 {delta && (
                   <span
-                    className={`px-1.5 py-0.5 rounded text-[12px] font-semibold ${
+                    className={`px-1.5 py-0.5 rounded text-xs font-semibold ${
                       delta.tone === "positive"
                         ? "bg-cyan-400/15 text-cyan-300 border border-cyan-400/35"
                         : delta.tone === "negative"
@@ -131,7 +131,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
         <div className="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
           {item.status === "processing" && (
             <>
-              <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-cyan-300 mr-1">
+              <span className="inline-flex items-center gap-1.5 text-xs font-mono text-cyan-300 mr-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
                 {Math.round(item.progress)}%
               </span>
@@ -201,9 +201,9 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
 
       {/* Progress Bar */}
       {item.status === "processing" && (
-        <div className="mt-3 h-1.5 w-full bg-black border border-white/10 rounded-full overflow-hidden">
+        <div className="mt-3 h-2 w-full bg-black border border-white/10 rounded-full overflow-hidden">
           <div
-            className="h-full bg-gradient-to-r from-cyan-500 to-cyan-300 transition-all duration-200 rounded-full"
+            className="h-full zf-progress-shimmer transition-all duration-300 rounded-full"
             style={{ width: `${Math.max(4, Math.min(100, item.progress))}%` }}
           />
         </div>

@@ -170,8 +170,8 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+    <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-3 sm:p-4">
+      <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in">
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
             <FileSignature className="w-4 h-4 text-amber-400" />
@@ -202,7 +202,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
                   setTab(t.id);
                   if (t.id === "draw") setHasDrawn(false);
                 }}
-                className={`py-2 px-1.5 rounded-lg text-[12px] sm:text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                className={`py-2 px-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
                   tab === t.id
                     ? "bg-cyan-400 text-black font-semibold"
                     : "text-white/60 hover:text-white"

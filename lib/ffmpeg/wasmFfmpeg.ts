@@ -71,31 +71,42 @@ export class WasmFfmpegRunner {
     }
 
     this.loadingPromise = (async () => {
-      const instance = new FFmpeg();
       try {
-        await instance.load({
-          coreURL: await toBlobURL(
-            "/vendor/ffmpeg/ffmpeg-core.js",
-            "text/javascript"
-          ),
-          wasmURL: await toBlobURL(
-            "/vendor/ffmpeg/ffmpeg-core.wasm",
-            "application/wasm"
-          ),
-        });
-      } catch {
-        const cdnBase = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd";
-        await instance.load({
-          coreURL: await toBlobURL(`${cdnBase}/ffmpeg-core.js`, "text/javascript"),
-          wasmURL: await toBlobURL(
-            `${cdnBase}/ffmpeg-core.wasm`,
-            "application/wasm"
-          ),
-        });
+        const instance = new FFmpeg();
+        const classWorkerURL = await toBlobURL(
+          "/vendor/ffmpeg/ffmpeg-worker.mjs",
+          "text/javascript"
+        );
+        try {
+          await instance.load({
+            classWorkerURL,
+            coreURL: await toBlobURL(
+              "/vendor/ffmpeg/ffmpeg-core.js",
+              "text/javascript"
+            ),
+            wasmURL: await toBlobURL(
+              "/vendor/ffmpeg/ffmpeg-core.wasm",
+              "application/wasm"
+            ),
+          });
+        } catch {
+          const cdnBase = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
+          await instance.load({
+            classWorkerURL,
+            coreURL: await toBlobURL(`${cdnBase}/ffmpeg-core.js`, "text/javascript"),
+            wasmURL: await toBlobURL(
+              `${cdnBase}/ffmpeg-core.wasm`,
+              "application/wasm"
+            ),
+          });
+        }
+        this.ffmpeg = instance;
+        this.loadingPromise = null;
+        return instance;
+      } catch (err) {
+        this.loadingPromise = null;
+        throw err;
       }
-      this.ffmpeg = instance;
-      this.loadingPromise = null;
-      return instance;
     })();
 
     return this.loadingPromise;

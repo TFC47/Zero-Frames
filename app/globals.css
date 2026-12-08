@@ -11,17 +11,29 @@
   --color-foreground: var(--foreground);
   --font-sans: "Nunito Variable", "Nunito", ui-rounded, system-ui, sans-serif;
   --font-mono: "Nunito Variable", ui-rounded, ui-monospace, monospace;
+  --text-xs: 0.82rem;
+  --text-xs--line-height: 1.45;
+  --text-sm: 0.93rem;
+  --text-sm--line-height: 1.5;
 }
 
 /* Larger, rounded base typography. All rem-based Tailwind sizes scale from here. */
 html {
-  font-size: 17px;
+  font-size: 17.5px;
+  scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (min-width: 640px) {
+  html {
+    font-size: 18.5px;
+  }
 }
 
 @media (min-width: 1280px) {
   html {
-    font-size: 18px;
+    font-size: 19.5px;
   }
 }
 
@@ -54,9 +66,23 @@ body {
     font-size: 16px;
   }
 
-  /* Friendlier rounded corners on controls (low specificity so Tailwind rounded-* always wins) */
+  /* Friendlier rounded corners & smooth tactile motion on controls */
   :where(button, select, input[type="number"], input[type="text"], textarea) {
     border-radius: 0.85rem;
+  }
+
+  :where(button, a, label[class*="cursor-pointer"]) {
+    transition:
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 180ms ease,
+      border-color 180ms ease,
+      color 160ms ease,
+      box-shadow 200ms ease,
+      opacity 160ms ease;
+  }
+
+  :where(button:not(:disabled)):active {
+    transform: scale(0.975);
   }
 
   @media (max-width: 1023px) {
@@ -120,4 +146,117 @@ body {
 .ReactCrop__drag-handle::after {
   background-color: #ffffff !important;
   border: 1.5px solid #22d3ee !important;
+}
+
+/* Smooth GPU-accelerated Studio UI Animations */
+@keyframes zfFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zfScaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes zfBackdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes zfDrawer {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes zfCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zfShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.animate-zf-fade-up {
+  animation: zfFadeUp 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-zf-scale-in {
+  animation: zfScaleIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-zf-backdrop {
+  animation: zfBackdrop 200ms ease-out both;
+}
+
+.animate-zf-drawer {
+  animation: zfDrawer 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-zf-card {
+  animation: zfCardIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.zf-progress-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    #06b6d4 0%,
+    #67e8f9 45%,
+    #ffffff 50%,
+    #67e8f9 55%,
+    #06b6d4 100%
+  );
+  background-size: 200% 100%;
+  animation: zfShimmer 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-zf-fade-up,
+  .animate-zf-scale-in,
+  .animate-zf-backdrop,
+  .animate-zf-drawer,
+  .animate-zf-card,
+  .zf-progress-shimmer {
+    animation: none !important;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
 }

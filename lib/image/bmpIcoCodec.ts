@@ -370,3 +370,95 @@ export function isHeicBuffer(buf: Uint8Array, filename = ""): boolean {
   const brand = String.fromCharCode(buf[8], buf[9], buf[10], buf[11]).toLowerCase();
   return ["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(brand);
 }
+
+export function isTiffBuffer(buf: Uint8Array): boolean {
+  if (buf.length < 8) return false;
+  const le = buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00;
+  const be = buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a;
+  return le || be;
+}
+
+/**
+ * Encodes raw RGBA pixels into a Baseline Little-Endian uncompressed RGBA TIFF.
+ * Enables 100% client-side TIFF export in browsers even when offline or over upload limits.
+ */
+export function encodeRgbaToTiff(
+  rgba: Uint8Array,
+  width: number,
+  height: number
+): Uint8Array {
+  if (width <= 0 || height <= 0) {
+    throw new Error("Invalid TIFF dimensions");
+  }
+  const pixelByteLength = width * height * 4;
+  if (rgba.byteLength < pixelByteLength) {
+    throw new Error("RGBA buffer smaller than width * height * 4");
+  }
+
+  const ifdOffset = 8;
+  const entryCount = 13;
+  const ifdSize = 2 + entryCount * 12 + 4; // 162 bytes -> ends at 170
+  const bitsPerSampleOffset = ifdOffset + ifdSize; // 170 (8 bytes)
+  const xResOffset = bitsPerSampleOffset + 8; // 178 (8 bytes)
+  const yResOffset = xResOffset + 8; // 186 (8 bytes)
+  const pixelOffset = yResOffset + 10; // 196 (4-byte aligned)
+
+  const out = new Uint8Array(pixelOffset + pixelByteLength);
+  const view = new DataView(out.buffer);
+
+  // TIFF Header (Little-Endian 'II', magic 42, IFD offset 8)
+  out[0] = 0x49;
+  out[1] = 0x49;
+  view.setUint16(2, 42, true);
+  view.setUint32(4, ifdOffset, true);
+
+  // IFD Entry Count
+  view.setUint16(ifdOffset, entryCount, true);
+
+  let cursor = ifdOffset + 2;
+  const writeTag = (tag: number, type: number, count: number, valueOrOffset: number) => {
+    view.setUint16(cursor, tag, true);
+    view.setUint16(cursor + 2, type, true);
+    view.setUint32(cursor + 4, count, true);
+    if (type === 3 && count === 1) {
+      view.setUint16(cursor + 8, valueOrOffset, true);
+      view.setUint16(cursor + 10, 0, true);
+    } else {
+      view.setUint32(cursor + 8, valueOrOffset, true);
+    }
+    cursor += 12;
+  };
+
+  // Strictly ascending TIFF 6.0 IFD tag order
+  writeTag(256, 4, 1, width); // ImageWidth
+  writeTag(257, 4, 1, height); // ImageLength
+  writeTag(258, 3, 4, bitsPerSampleOffset); // BitsPerSample
+  writeTag(259, 3, 1, 1); // Compression = Uncompressed
+  writeTag(262, 3, 1, 2); // PhotometricInterpretation = RGB
+  writeTag(273, 4, 1, pixelOffset); // StripOffsets
+  writeTag(277, 3, 1, 4); // SamplesPerPixel = 4 (RGBA)
+  writeTag(278, 4, 1, height); // RowsPerStrip
+  writeTag(279, 4, 1, pixelByteLength); // StripByteCounts
+  writeTag(282, 5, 1, xResOffset); // XResolution
+  writeTag(283, 5, 1, yResOffset); // YResolution
+  writeTag(296, 3, 1, 2); // ResolutionUnit = Inch
+  writeTag(338, 3, 1, 2); // ExtraSamples = Unassociated Alpha
+
+  // Next IFD Offset = 0
+  view.setUint32(cursor, 0, true);
+
+  // BitsPerSample [8, 8, 8, 8]
+  view.setUint16(bitsPerSampleOffset, 8, true);
+  view.setUint16(bitsPerSampleOffset + 2, 8, true);
+  view.setUint16(bitsPerSampleOffset + 4, 8, true);
+  view.setUint16(bitsPerSampleOffset + 6, 8, true);
+
+  // XResolution & YResolution (72/1)
+  view.setUint32(xResOffset, 72, true);
+  view.setUint32(xResOffset + 4, 1, true);
+  view.setUint32(yResOffset, 72, true);
+  view.setUint32(yResOffset + 4, 1, true);
+
+  out.set(rgba.subarray(0, pixelByteLength), pixelOffset);
+  return out;
+}

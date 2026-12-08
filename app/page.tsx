@@ -14,19 +14,19 @@ export default function ZeroFramesStudioPage() {
 
   return (
     <StudioShell activeTool={activeTool} onSelectTool={setActiveTool}>
-      <div className={activeTool === "image-converter" ? "block" : "hidden"}>
+      <div className={activeTool === "image-converter" ? "block animate-zf-fade-up" : "hidden"}>
         <ImageConverterModule />
       </div>
-      <div className={activeTool === "media-converter" ? "block" : "hidden"}>
+      <div className={activeTool === "media-converter" ? "block animate-zf-fade-up" : "hidden"}>
         <MediaConverterModule />
       </div>
-      <div className={activeTool === "gif-studio" ? "block" : "hidden"}>
+      <div className={activeTool === "gif-studio" ? "block animate-zf-fade-up" : "hidden"}>
         <GifStudioModule />
       </div>
-      <div className={activeTool === "pdf-editor" ? "block" : "hidden"}>
+      <div className={activeTool === "pdf-editor" ? "block animate-zf-fade-up" : "hidden"}>
         <PdfEditorModule />
       </div>
-      <div className={activeTool === "bg-remover" ? "block" : "hidden"}>
+      <div className={activeTool === "bg-remover" ? "block animate-zf-fade-up" : "hidden"}>
         <BgRemoverModule isActive={activeTool === "bg-remover"} />
       </div>
     </StudioShell>

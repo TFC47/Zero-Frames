@@ -278,8 +278,19 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
         }).finally(() => URL.revokeObjectURL(imgUrl));
 
         origImageElementRef.current = imgEl;
-        const w = imgEl.naturalWidth;
-        const h = imgEl.naturalHeight;
+        const isMobileDevice =
+          typeof window !== "undefined" &&
+          (window.innerWidth < 1024 ||
+            window.matchMedia("(pointer: coarse)").matches);
+        const maxDim = isMobileDevice ? 1800 : 3072;
+        const rawW = imgEl.naturalWidth || 1;
+        const rawH = imgEl.naturalHeight || 1;
+        const downScale =
+          Math.max(rawW, rawH) > maxDim
+            ? maxDim / Math.max(rawW, rawH)
+            : 1;
+        const w = Math.max(1, Math.round(rawW * downScale));
+        const h = Math.max(1, Math.round(rawH * downScale));
         setImgWidth(w);
         setImgHeight(h);
 
@@ -287,9 +298,19 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
         srcCanvas.width = w;
         srcCanvas.height = h;
         const srcCtx = srcCanvas.getContext("2d")!;
-        srcCtx.drawImage(imgEl, 0, 0);
+        srcCtx.imageSmoothingEnabled = true;
+        srcCtx.imageSmoothingQuality = "high";
+        srcCtx.drawImage(imgEl, 0, 0, w, h);
         const origData = srcCtx.getImageData(0, 0, w, h).data;
         origRgbaRef.current = new Uint8ClampedArray(origData);
+
+        let inputBlobForAi: Blob = fileToProcess;
+        if (downScale < 1) {
+          const scaledBlob = await new Promise<Blob | null>((res) =>
+            srcCanvas.toBlob((b) => res(b), "image/png")
+          );
+          if (scaledBlob) inputBlobForAi = scaledBlob;
+        }
 
         const { removeBackground } = await import("@imgly/background-removal");
 
@@ -305,20 +326,29 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
         };
 
         let resultBlob: Blob;
-        try {
-          resultBlob = await removeBackground(fileToProcess, {
-            model,
-            device: "gpu",
-            output: { format: "image/png", quality: 1 },
-            progress: progressCb,
-          });
-        } catch {
-          resultBlob = await removeBackground(fileToProcess, {
+        if (isMobileDevice) {
+          resultBlob = await removeBackground(inputBlobForAi, {
             model,
             device: "cpu",
             output: { format: "image/png", quality: 1 },
             progress: progressCb,
           });
+        } else {
+          try {
+            resultBlob = await removeBackground(inputBlobForAi, {
+              model,
+              device: "gpu",
+              output: { format: "image/png", quality: 1 },
+              progress: progressCb,
+            });
+          } catch {
+            resultBlob = await removeBackground(inputBlobForAi, {
+              model,
+              device: "cpu",
+              output: { format: "image/png", quality: 1 },
+              progress: progressCb,
+            });
+          }
         }
 
         setStageText(
@@ -909,7 +939,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               </button>
 
               {lastExportSize !== null && (
-                <p className="text-center text-[13px] font-mono text-amber-300">
+                <p className="text-center text-xs font-mono text-amber-300">
                   Exported {imgWidth} × {imgHeight}px •{" "}
                   {formatBytes(lastExportSize)}
                 </p>
@@ -962,7 +992,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
                     >
                       <ZoomOut className="w-3.5 h-3.5" />
                     </button>
-                    <span className="text-[13px] font-mono px-1.5 text-white">
+                    <span className="text-xs font-mono px-1.5 text-white">
                       {zoom}%
                     </span>
                     <button
@@ -1031,9 +1061,9 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
                 aspectClassName="max-h-[64vh]"
               />
             ) : (
-              <div className="bg-checkerboard border border-white/15 rounded-2xl p-4 max-h-[68vh] overflow-auto flex justify-center items-center">
+              <div className="bg-checkerboard border border-white/15 rounded-2xl p-2.5 sm:p-4 max-h-[68vh] overflow-auto block">
                 <div
-                  className="relative inline-block select-none"
+                  className="relative block mx-auto select-none"
                   style={{ width: `${zoom}%`, maxWidth: `${imgWidth || 900}px` }}
                   onMouseLeave={() => {
                     setCursorPos(null);
@@ -1062,6 +1092,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
                       }
                     }}
                     onTouchEnd={endBrushStroke}
+                    onTouchCancel={endBrushStroke}
                     className={`w-full h-auto block rounded-lg shadow-2xl touch-none ${
                       viewMode === "brush" ? "cursor-none" : "cursor-default"
                     }`}

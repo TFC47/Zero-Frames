@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { useDropzone, type Accept, type FileRejection } from "react-dropzone";
 import { UploadCloud, Plus, AlertCircle, X } from "lucide-react";
-import { formatBytes } from "@/lib/utils/formatters";
+import { formatBytes, getFileExtension } from "@/lib/utils/formatters";
 
 export interface DropzoneCardProps {
   onFilesAccepted: (files: File[]) => void;
@@ -35,16 +35,62 @@ export function DropzoneCard({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const isGold = accent === "gold";
 
+  const allowedExts = React.useMemo(() => {
+    const exts = new Set<string>();
+    if (accept) {
+      Object.values(accept).forEach((list) => {
+        list.forEach((ext) => exts.add(ext.trim().toLowerCase()));
+      });
+    }
+    return exts;
+  }, [accept]);
+
   const handleDrop = (accepted: File[], rejections: FileRejection[]) => {
-    if (rejections.length > 0) {
-      const first = rejections[0];
+    const recovered: File[] = [];
+    const realRejections: FileRejection[] = [];
+
+    for (const rej of rejections) {
+      const ext = getFileExtension(rej.file.name);
+      const extWithDot = ext ? `.${ext}` : "";
+      const onlyTypeErr =
+        rej.errors.length > 0 &&
+        rej.errors.every((e) => e.code === "file-invalid-type");
+      const sizeOk = rej.file.size <= maxSizeBytes;
+
+      // Mobile OS pickers often report empty or generic MIME types for valid files
+      if (onlyTypeErr && sizeOk && extWithDot && allowedExts.has(extWithDot)) {
+        recovered.push(rej.file);
+      } else {
+        realRejections.push(rej);
+      }
+    }
+
+    let finalAccepted = [...accepted, ...recovered];
+    if (!multiple && finalAccepted.length > 1) {
+      finalAccepted = [finalAccepted[0]];
+    } else if (
+      multiple &&
+      maxFiles &&
+      maxFiles >= 1 &&
+      finalAccepted.length > maxFiles
+    ) {
+      finalAccepted = finalAccepted.slice(0, maxFiles);
+    }
+
+    if (realRejections.length > 0) {
+      const first = realRejections[0];
       const reason = first.errors[0]?.message || "Unsupported file format";
-      setErrorMsg(`${first.file.name}: ${reason}`);
+      setErrorMsg(
+        finalAccepted.length > 0
+          ? `Skipped ${realRejections.length} file(s): ${first.file.name} (${reason})`
+          : `${first.file.name}: ${reason}`
+      );
     } else {
       setErrorMsg(null);
     }
-    if (accepted.length > 0) {
-      onFilesAccepted(accepted);
+
+    if (finalAccepted.length > 0) {
+      onFilesAccepted(finalAccepted);
     }
   };
 
@@ -93,13 +139,13 @@ export function DropzoneCard({
               {formatBadges.slice(0, 5).map((fmt) => (
                 <span
                   key={fmt}
-                  className="text-[12px] font-mono uppercase px-1.5 py-0.5 rounded bg-black text-cyan-300 border border-cyan-400/25"
+                  className="text-xs font-mono uppercase px-1.5 py-0.5 rounded bg-black text-cyan-300 border border-cyan-400/25"
                 >
                   {fmt}
                 </span>
               ))}
               {formatBadges.length > 5 && (
-                <span className="text-[12px] font-mono text-white/50">
+                <span className="text-xs font-mono text-white/50">
                   +{formatBadges.length - 5}
                 </span>
               )}
@@ -157,14 +203,28 @@ export function DropzoneCard({
         <h3 className="text-lg sm:text-xl font-semibold text-white mb-1.5">
           {title}
         </h3>
-        <p className="text-sm text-white/60 max-w-lg mb-5">{subtitle}</p>
+        <p className="text-sm text-white/60 max-w-lg mb-4">{subtitle}</p>
+
+        <div className="mb-5">
+          <span
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-transform group-hover:scale-[1.03] ${
+              isGold
+                ? "bg-amber-400/15 border-amber-400/45 text-amber-300"
+                : "bg-cyan-400/15 border-cyan-400/45 text-cyan-300"
+            }`}
+          >
+            <UploadCloud className="w-4 h-4" />
+            <span className="sm:hidden">Tap to Choose Files</span>
+            <span className="hidden sm:inline">Click or Drop Files Here</span>
+          </span>
+        </div>
 
         {formatBadges.length > 0 && (
           <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-xl">
             {formatBadges.map((fmt) => (
               <span
                 key={fmt}
-                className={`text-[13px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${
+                className={`text-xs font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border ${
                   isDragActive
                     ? "border-cyan-400/50 bg-cyan-400/15 text-cyan-200"
                     : "bg-black border-white/15 text-white/75 group-hover:border-cyan-400/30 group-hover:text-cyan-200"
@@ -176,7 +236,7 @@ export function DropzoneCard({
           </div>
         )}
 
-        <p className="mt-4 text-[13px] text-white/45 font-mono">
+        <p className="mt-4 text-xs text-white/45 font-mono">
           {multiple ? "Batch upload enabled" : "Single file workspace"} • Up to{" "}
           {formatBytes(maxSizeBytes, 0)} per file
         </p>

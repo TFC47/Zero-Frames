@@ -89,12 +89,13 @@ export function triggerDownload(urlOrBlob: string | Blob, filename: string): voi
   const anchor = document.createElement("a");
   anchor.href = href;
   anchor.download = filename;
+  anchor.rel = "noopener";
   anchor.style.display = "none";
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
 
   if (tempUrl) {
-    setTimeout(() => URL.revokeObjectURL(tempUrl!), 5000);
+    setTimeout(() => URL.revokeObjectURL(tempUrl!), 60000);
   }
 }

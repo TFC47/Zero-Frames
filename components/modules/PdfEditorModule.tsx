@@ -21,6 +21,8 @@ import {
   FileText,
   ArrowUp,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ZoomIn,
   ZoomOut,
   Loader2,
@@ -1137,7 +1139,7 @@ export function PdfEditorModule() {
                 >
                   <ZoomOut className="w-3.5 h-3.5" />
                 </button>
-                <span className="text-[13px] font-mono px-1.5 text-white">
+                <span className="text-xs font-mono px-1.5 text-white">
                   {zoom}%
                 </span>
                 <button
@@ -1181,7 +1183,7 @@ export function PdfEditorModule() {
                           a.kind === "text" ? { ...a, text: e.target.value } : a
                         )
                       }
-                      className="bg-black border border-cyan-400/50 rounded-lg px-2.5 py-1 text-xs text-white w-56 focus:outline-none"
+                      className="bg-black border border-cyan-400/50 rounded-lg px-2.5 py-1 text-xs text-white w-full sm:w-64 focus:outline-none"
                     />
                   )}
                   <select
@@ -1376,41 +1378,62 @@ export function PdfEditorModule() {
                       setDragPageIdx(null);
                     }}
                     onClick={() => setSelectedPageIdx(idx)}
-                    className={`w-40 shrink-0 xl:w-full rounded-xl p-2 border transition-all cursor-pointer ${
+                    className={`w-48 shrink-0 xl:w-full rounded-xl p-2 border transition-all cursor-pointer ${
                       isSelected
                         ? "bg-[#091114] border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.12)]"
                         : "bg-black border-white/10 hover:border-white/30"
                     }`}
                   >
-                    <div className="flex items-center justify-between text-[13px] font-mono text-white/60 mb-1.5">
-                      <span className="flex items-center gap-1 text-white font-semibold">
-                        <GripVertical className="w-3.5 h-3.5 text-white/35" />
-                        Page {idx + 1}
+                    <div className="flex items-center justify-between text-xs font-mono text-white/60 mb-1.5 gap-1">
+                      <span className="flex items-center gap-1 text-white font-semibold shrink-0">
+                        <GripVertical className="w-3.5 h-3.5 text-white/35 hidden xl:inline" />
+                        P{idx + 1}
                       </span>
                       <div
                         className="flex items-center gap-0.5"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
+                          onClick={() => movePage(idx, idx - 1)}
+                          disabled={idx === 0}
+                          title="Move page earlier"
+                          aria-label="Move page earlier"
+                          className="p-1 rounded hover:bg-white/10 hover:text-cyan-300 disabled:opacity-25"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => movePage(idx, idx + 1)}
+                          disabled={idx === pages.length - 1}
+                          title="Move page later"
+                          aria-label="Move page later"
+                          className="p-1 rounded hover:bg-white/10 hover:text-cyan-300 disabled:opacity-25"
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                        <button
                           onClick={() => rotatePage(idx, -90)}
                           title="Rotate 90° CCW"
+                          aria-label="Rotate counterclockwise"
                           className="p-1 rounded hover:bg-white/10 hover:text-cyan-300"
                         >
-                          <RotateCcw className="w-3 h-3" />
+                          <RotateCcw className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => rotatePage(idx, 90)}
                           title="Rotate 90° CW"
+                          aria-label="Rotate clockwise"
                           className="p-1 rounded hover:bg-white/10 hover:text-cyan-300"
                         >
-                          <RotateCw className="w-3 h-3" />
+                          <RotateCw className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => deletePage(idx)}
                           title="Delete page"
+                          aria-label="Delete page"
                           className="p-1 rounded hover:bg-white/10 text-white/45 hover:text-white"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
@@ -1424,7 +1447,7 @@ export function PdfEditorModule() {
                       />
                     )}
 
-                    <div className="mt-1.5 flex items-center justify-between text-[12px] text-white/45 truncate">
+                    <div className="mt-1.5 flex items-center justify-between text-xs text-white/45 truncate">
                       <span className="truncate">{p.sourceDocName}</span>
                       {p.annotations.length > 0 && (
                         <span className="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/35 font-mono">
@@ -1440,7 +1463,7 @@ export function PdfEditorModule() {
             </div>
 
             {/* Center Interactive WYSIWYG Page Canvas */}
-            <div className="lg:col-span-8 xl:col-span-6 bg-black border border-white/15 rounded-2xl p-2.5 sm:p-4 max-h-[65vh] lg:max-h-[72vh] overflow-auto flex justify-center items-start">
+            <div className="lg:col-span-8 xl:col-span-6 bg-black border border-white/15 rounded-2xl p-2.5 sm:p-4 max-h-[65vh] lg:max-h-[72vh] overflow-auto block">
               {mainPageUrl && currentPage ? (
                 <div
                   ref={pageContainerRef}
@@ -1448,7 +1471,7 @@ export function PdfEditorModule() {
                   onPointerMove={handleOverlayPointerMove}
                   onPointerUp={handleOverlayPointerUp}
                   style={{ width: `${zoom}%`, maxWidth: "820px" }}
-                  className={`relative select-none shadow-2xl border border-white/25 bg-white ${
+                  className={`relative mx-auto select-none shadow-2xl border border-white/25 bg-white ${
                     tool !== "select" || draggingAnn ? "touch-none" : ""
                   } ${
                     tool === "text"
@@ -1624,7 +1647,7 @@ export function PdfEditorModule() {
                   Export Edited PDF
                 </h3>
 
-                <label className="flex items-start gap-2 text-[13px] text-white/60 cursor-pointer">
+                <label className="flex items-start gap-2 text-xs text-white/60 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={flattenRedactions}
@@ -1663,14 +1686,14 @@ export function PdfEditorModule() {
                   <button
                     onClick={handleExtractRange}
                     disabled={Boolean(busyLabel)}
-                    className="py-2 px-2 rounded-lg text-[13px] font-medium bg-white/5 border border-white/15 text-white hover:border-cyan-400/50 hover:text-cyan-300 transition-colors"
+                    className="py-2 px-2 rounded-lg text-xs font-medium bg-white/5 border border-white/15 text-white hover:border-cyan-400/50 hover:text-cyan-300 transition-colors"
                   >
                     Extract Range
                   </button>
                   <button
                     onClick={handleSplitAllZip}
                     disabled={Boolean(busyLabel)}
-                    className="py-2 px-2 rounded-lg text-[13px] font-semibold bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 transition-colors"
+                    className="py-2 px-2 rounded-lg text-xs font-semibold bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 transition-colors"
                   >
                     Split All (.zip)
                   </button>

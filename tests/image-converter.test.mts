@@ -8,9 +8,11 @@ import {
 import {
   decodeBmpToRgba,
   decodeIcoLargestFrame,
+  encodeRgbaToTiff,
   isBmpBuffer,
   isHeicBuffer,
   isIcoBuffer,
+  isTiffBuffer,
 } from "@/lib/image/bmpIcoCodec";
 
 async function makeSamplePngWithExif(): Promise<Uint8Array> {
@@ -185,4 +187,25 @@ test("Image Converter swaps dimensions on EXIF Orientation 6 before percent resi
 
   assert.equal(scaled.width, 50);
   assert.equal(scaled.height, 80);
+});
+
+test("Pure-TS Baseline RGBA TIFF encoder produces valid TIFF readable by Sharp", async () => {
+  const width = 48;
+  const height = 32;
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    rgba[i * 4] = 34;
+    rgba[i * 4 + 1] = 211;
+    rgba[i * 4 + 2] = 238;
+    rgba[i * 4 + 3] = i % 2 === 0 ? 255 : 180;
+  }
+
+  const tiffBytes = encodeRgbaToTiff(rgba, width, height);
+  assert.equal(isTiffBuffer(tiffBytes), true);
+
+  const meta = await sharp(Buffer.from(tiffBytes)).metadata();
+  assert.equal(meta.format, "tiff");
+  assert.equal(meta.width, width);
+  assert.equal(meta.height, height);
+  assert.equal(meta.channels, 4);
 });

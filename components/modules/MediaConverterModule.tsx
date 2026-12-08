@@ -43,12 +43,21 @@ const ACCEPTED_MEDIA_TYPES = {
   "video/mpeg": [".mpeg", ".mpg"],
   "video/quicktime": [".mov"],
   "video/x-matroska": [".mkv"],
+  "video/mkv": [".mkv"],
   "video/x-msvideo": [".avi"],
+  "video/avi": [".avi"],
+  "video/msvideo": [".avi"],
   "video/webm": [".webm"],
+  "video/3gpp": [".mp4", ".mov"],
   "audio/mpeg": [".mp3"],
+  "audio/mp3": [".mp3"],
   "audio/wav": [".wav"],
+  "audio/x-wav": [".wav"],
+  "audio/wave": [".wav"],
   "audio/flac": [".flac"],
+  "audio/x-flac": [".flac"],
   "audio/aac": [".aac"],
+  "audio/x-aac": [".aac"],
   "audio/ogg": [".ogg"],
   "audio/mp4": [".m4a"],
   "audio/x-m4a": [".m4a"],
@@ -60,7 +69,7 @@ export function MediaConverterModule() {
   const [items, setItems] = useState<QueueItem[]>([]);
   const [targetFormat, setTargetFormat] = useState<MediaFormat>("mp3");
   const [engineMode, setEngineMode] = useState<"hybrid" | "wasm">("hybrid");
-  const [nativeAvailable, setNativeAvailable] = useState<boolean>(true);
+  const [nativeAvailable, setNativeAvailable] = useState<boolean>(false);
 
   // Audio parameters
   const [audioBitrate, setAudioBitrate] = useState<string>("192k");
@@ -198,7 +207,7 @@ export function MediaConverterModule() {
       try {
         let outBlob: Blob;
 
-        if (useServer) {
+        if (useServer && item.file.size <= 3.8 * 1024 * 1024) {
           progressTimer = setInterval(() => {
             setItems((prev) =>
               prev.map((it) =>
@@ -209,31 +218,47 @@ export function MediaConverterModule() {
             );
           }, 350);
 
-          const fd = new FormData();
-          fd.append("kind", "media");
-          fd.append("file", item.file);
-          fd.append("targetFormat", targetFormat);
-          fd.append("audioBitrate", audioBitrate);
-          fd.append("sampleRate", String(sampleRate));
-          fd.append("audioChannels", String(audioChannels));
-          fd.append("videoBitrate", videoBitrate);
-          fd.append("resolutionHeight", String(resolutionHeight));
-          fd.append("fps", String(fps));
-          fd.append("preset", preset);
-          fd.append("stripAudio", String(stripAudio));
+          try {
+            const fd = new FormData();
+            fd.append("kind", "media");
+            fd.append("file", item.file);
+            fd.append("targetFormat", targetFormat);
+            fd.append("audioBitrate", audioBitrate);
+            fd.append("sampleRate", String(sampleRate));
+            fd.append("audioChannels", String(audioChannels));
+            fd.append("videoBitrate", videoBitrate);
+            fd.append("resolutionHeight", String(resolutionHeight));
+            fd.append("fps", String(fps));
+            fd.append("preset", preset);
+            fd.append("stripAudio", String(stripAudio));
 
-          const res = await fetch("/api/media/convert", {
-            method: "POST",
-            body: fd,
-            signal: controller.signal,
-          });
+            const res = await fetch("/api/media/convert", {
+              method: "POST",
+              body: fd,
+              signal: controller.signal,
+            });
 
-          if (!res.ok) {
-            const errJson = await res.json().catch(() => ({}));
-            throw new Error(errJson.error || `HTTP ${res.status}`);
+            if (!res.ok) {
+              const errJson = await res.json().catch(() => ({}));
+              throw new Error(errJson.error || `HTTP ${res.status}`);
+            }
+
+            outBlob = await res.blob();
+          } catch (serverErr) {
+            if (progressTimer) {
+              clearInterval(progressTimer);
+              progressTimer = null;
+            }
+            if (controller.signal.aborted) throw serverErr;
+            setItems((prev) =>
+              prev.map((it) =>
+                it.id === item.id
+                  ? { ...it, statusText: "Switching to Browser WASM Engine..." }
+                  : it
+              )
+            );
+            outBlob = await runViaWasm(item, controller.signal);
           }
-
-          outBlob = await res.blob();
         } else {
           outBlob = await runViaWasm(item, controller.signal);
         }
@@ -385,7 +410,7 @@ export function MediaConverterModule() {
               <Sliders className="w-4 h-4 text-cyan-400" />
               Transcode Controls
             </h2>
-            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-[12px] font-mono">
+            <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-xs font-mono">
               <button
                 onClick={() => setEngineMode("hybrid")}
                 title="Uses local Native FFmpeg when available, falls back to WASM"
@@ -468,7 +493,7 @@ export function MediaConverterModule() {
             <div className="space-y-3 pt-3 border-t border-white/10">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[13px] font-mono text-white/55 block mb-1">
+                  <label className="text-xs font-mono text-white/55 block mb-1">
                     RESOLUTION
                   </label>
                   <select
@@ -486,7 +511,7 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[13px] font-mono text-white/55 block mb-1">
+                  <label className="text-xs font-mono text-white/55 block mb-1">
                     FRAME RATE (FPS)
                   </label>
                   <select
@@ -505,7 +530,7 @@ export function MediaConverterModule() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[13px] font-mono text-white/55 block mb-1">
+                  <label className="text-xs font-mono text-white/55 block mb-1">
                     VIDEO BITRATE
                   </label>
                   <select
@@ -523,7 +548,7 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[13px] font-mono text-white/55 block mb-1">
+                  <label className="text-xs font-mono text-white/55 block mb-1">
                     CODEC PRESET
                   </label>
                   <select
@@ -559,7 +584,7 @@ export function MediaConverterModule() {
             <div className="space-y-3 pt-3 border-t border-white/10">
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-[13px] font-mono text-white/55 block mb-1">
+                  <label className="text-xs font-mono text-white/55 block mb-1">
                     AUDIO BITRATE
                   </label>
                   <select
@@ -577,7 +602,7 @@ export function MediaConverterModule() {
                 </div>
 
                 <div>
-                  <label className="text-[13px] font-mono text-white/55 block mb-1">
+                  <label className="text-xs font-mono text-white/55 block mb-1">
                     SAMPLE RATE
                   </label>
                   <select
@@ -596,7 +621,7 @@ export function MediaConverterModule() {
               </div>
 
               <div>
-                <label className="text-[13px] font-mono text-white/55 block mb-1">
+                <label className="text-xs font-mono text-white/55 block mb-1">
                   AUDIO CHANNELS
                 </label>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -649,7 +674,7 @@ export function MediaConverterModule() {
             )}
           </button>
 
-          <p className="text-[13px] text-white/45 flex items-center gap-1.5">
+          <p className="text-xs text-white/45 flex items-center gap-1.5">
             <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             {engineMode === "hybrid" && nativeAvailable
               ? "Hybrid Turbo active: hardware FFmpeg with instant cancellation."
@@ -739,8 +764,8 @@ export function MediaConverterModule() {
 
       {/* Built-In Studio Media Playback Modal */}
       {previewItem && previewItem.outputUrl && (
-        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-4">
+          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl animate-zf-scale-in">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-semibold text-white">
@@ -772,6 +797,7 @@ export function MediaConverterModule() {
                   src={previewItem.outputUrl}
                   controls
                   autoPlay
+                  playsInline
                   className="max-h-[60vh] max-w-full rounded-lg"
                 />
               )}

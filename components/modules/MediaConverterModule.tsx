@@ -1339,17 +1339,17 @@ export function MediaConverterModule() {
             )}
           </button>
 
-          <p className="text-xs text-white/45 flex items-center gap-1.5">
+          <p className="text-xs text-white/60 flex items-center gap-1.5">
             {engineMode === "gpu" ? (
               <Zap className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             ) : (
               <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             )}
             {engineMode === "gpu" && webcodecsCaps?.supported
-              ? `${webcodecsCaps.summary} active for zero-copy hardware acceleration.`
+              ? `${webcodecsCaps.summary} active for in-browser hardware encoding.`
               : engineMode === "hybrid" && nativeAvailable
-                ? "Hybrid Turbo active: hardware FFmpeg + WebCodecs GPU fallback."
-                : "Browser WASM active: @ffmpeg/ffmpeg worker with zero network transfer."}
+                ? "Hybrid active: stateless ≤3.8 MB server FFmpeg, >3.8 MB uses local WASM/GPU."
+                : "Browser WASM active: @ffmpeg/ffmpeg worker (zero server upload)."}
           </p>
         </div>
 
@@ -1360,6 +1360,8 @@ export function MediaConverterModule() {
             accept={ACCEPTED_MEDIA_TYPES}
             multiple
             compact={items.length > 0}
+            maxSizeBytes={500 * 1024 * 1024}
+            limitNote="Realistic WASM cap: 500 MB (WebCodecs GPU handles larger MP4/WebM streams; ≤ 3.8 MB optional server)"
             accent="cyan"
             title={
               items.length > 0

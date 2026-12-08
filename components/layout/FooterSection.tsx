@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { ArrowUp, ArrowUpRight, Code2, Github, Globe, Layers } from "lucide-react";
+import { ArrowUp, Github, Layers } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
 import { RevealOnScroll } from "@/components/shared/RevealOnScroll";
 
@@ -39,33 +39,23 @@ export function FooterSection({
               </div>
             </div>
 
-            <p className="text-xs text-white/60 leading-relaxed max-w-sm">
-              Free, open-source media and document utility suite running locally in modern browsers via WebAssembly, WebGPU, Canvas, and Node.js.
+            <p className="text-xs text-white/65 leading-relaxed max-w-sm">
+              Free open-source media and document utility running strictly in-browser for PDF, OCR, AI cutout, and pipeline tools, with optional stateless server acceleration for small media files.
             </p>
-
-            <a
-              href="https://nxt-apex.vercel.app"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#080d0f] border border-cyan-400/40 text-xs font-medium text-cyan-300 hover:bg-cyan-400 hover:text-black transition-colors"
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>An Open-Source Initiative by Nxt Apex</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </a>
           </div>
 
           {/* All 10 Tools */}
           <div className="lg:col-span-3 space-y-3">
-            <h3 className="text-xs font-mono uppercase tracking-wider text-white/50">
+            <h3 className="text-xs font-mono uppercase tracking-wider text-white/60">
               Built-In Tools
             </h3>
             <ul className="space-y-2">
               {tools.map((tool) => (
                 <li key={tool.id}>
                   <button
+                    type="button"
                     onClick={() => onSelectToolAndScroll(tool.id)}
-                    className="min-h-0 text-xs text-white/70 hover:text-cyan-300 transition-colors text-left"
+                    className="min-h-0 text-xs text-white/75 hover:text-cyan-300 transition-colors text-left"
                   >
                     {tool.name}
                   </button>
@@ -74,116 +64,110 @@ export function FooterSection({
             </ul>
           </div>
 
-          {/* Navigation & Source */}
-          <div className="lg:col-span-2 space-y-3">
-            <h3 className="text-xs font-mono uppercase tracking-wider text-white/50">
-              Project Links
+          {/* Direct SEO Tool Routes */}
+          <div className="lg:col-span-3 space-y-3">
+            <h3 className="text-xs font-mono uppercase tracking-wider text-white/60">
+              Dedicated Tool Pages
             </h3>
             <ul className="space-y-2 text-xs">
               <li>
-                <a
-                  href="#workspace"
-                  className="text-white/70 hover:text-cyan-300 transition-colors"
-                >
-                  Open Workspace
-                </a>
-              </li>
-              <li>
-                <Link
-                  href="/tools"
-                  className="text-cyan-300 hover:text-white transition-colors font-medium"
-                >
-                  All 36 SEO Workflows
+                <Link href="/image-converter" className="text-white/75 hover:text-cyan-300">
+                  Image Converter
                 </Link>
               </li>
               <li>
-                <Link
-                  href="/embed"
-                  className="text-white/70 hover:text-cyan-300 transition-colors"
-                >
+                <Link href="/media-converter" className="text-white/75 hover:text-cyan-300">
+                  Audio &amp; Video Converter
+                </Link>
+              </li>
+              <li>
+                <Link href="/merge-pdf" className="text-white/75 hover:text-cyan-300">
+                  Merge &amp; Edit PDF
+                </Link>
+              </li>
+              <li>
+                <Link href="/pdf-to-image" className="text-white/75 hover:text-cyan-300">
+                  PDF to Image Converter
+                </Link>
+              </li>
+              <li>
+                <Link href="/remove-background" className="text-white/75 hover:text-cyan-300">
+                  Remove Background (ISNet)
+                </Link>
+              </li>
+              <li>
+                <Link href="/ocr" className="text-white/75 hover:text-cyan-300">
+                  OCR &amp; Invoice CSV
+                </Link>
+              </li>
+              <li>
+                <Link href="/tools" className="text-cyan-300 hover:text-white font-medium">
+                  Browse All 36 Workflows →
+                </Link>
+              </li>
+            </ul>
+          </div>
+
+          {/* Trust & Project Links */}
+          <div className="lg:col-span-2 space-y-3">
+            <h3 className="text-xs font-mono uppercase tracking-wider text-white/60">
+              Trust &amp; Docs
+            </h3>
+            <ul className="space-y-2 text-xs">
+              <li>
+                <Link href="/privacy" className="text-white/75 hover:text-cyan-300">
+                  Privacy Policy &amp; Limits
+                </Link>
+              </li>
+              <li>
+                <Link href="/faq" className="text-white/75 hover:text-cyan-300">
+                  FAQ &amp; Browser Support
+                </Link>
+              </li>
+              <li>
+                <Link href="/embed" className="text-white/75 hover:text-cyan-300">
                   Embeddable Widget
                 </Link>
-              </li>
-              <li>
-                <a
-                  href="#about"
-                  className="text-white/70 hover:text-cyan-300 transition-colors"
-                >
-                  About &amp; Architecture
-                </a>
               </li>
               <li>
                 <a
                   href="https://github.com/TFC47/Zero-Frames"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-white/70 hover:text-cyan-300 transition-colors inline-flex items-center gap-1.5"
+                  className="text-white/75 hover:text-cyan-300 inline-flex items-center gap-1.5"
                 >
                   <Github className="w-3.5 h-3.5" />
                   <span>GitHub Repository</span>
                 </a>
               </li>
-              <li>
-                <a
-                  href="https://nxt-apex.vercel.app"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-white/70 hover:text-cyan-300 transition-colors inline-flex items-center gap-1"
-                >
-                  <span>Nxt Apex Website</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </a>
-              </li>
             </ul>
-          </div>
-
-          {/* Nxt Apex Startup Affiliation Card */}
-          <div className="lg:col-span-3">
-            <div className="bg-[#060606] border border-cyan-400/30 rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-mono uppercase tracking-wider text-cyan-300">
-                  Startup Affiliation
-                </span>
-                <Code2 className="w-4 h-4 text-cyan-400" />
-              </div>
-              <p className="text-sm font-bold text-white">Nxt Apex</p>
-              <p className="text-xs text-white/60 leading-relaxed">
-                Zero-Frames is directly built and maintained with Nxt Apex — building modern web software, AI systems, and open developer tools.
-              </p>
-              <a
-                href="https://nxt-apex.vercel.app"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2 px-3 rounded-xl text-xs font-semibold bg-white text-black hover:bg-cyan-300 transition-colors flex items-center justify-center gap-1.5"
-              >
-                <span>nxt-apex.vercel.app</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </a>
-            </div>
           </div>
         </div>
 
         {/* Bottom Copyright Bar */}
-        <div className="pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-white/50">
+        <div className="pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-white/65">
           <p>
-            © {new Date().getFullYear()} Zero-Frames • Open-Source Toolkit under{" "}
+            © {new Date().getFullYear()} Zero-Frames • Affiliated with{" "}
             <a
               href="https://nxt-apex.vercel.app"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-cyan-300 hover:text-white"
+              className="text-cyan-300 hover:text-white underline decoration-cyan-400/35 underline-offset-4"
             >
               Nxt Apex
             </a>
           </p>
           <div className="flex items-center gap-4">
-            <p className="font-mono text-white/45">
-              Pure Black, Cyan &amp; White • Local WASM / WebGPU Pipeline
-            </p>
+            <Link href="/privacy" className="hover:text-cyan-300">
+              Privacy
+            </Link>
+            <Link href="/faq" className="hover:text-cyan-300">
+              FAQ
+            </Link>
             <button
               type="button"
               onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-              className="min-h-0 px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 text-white/75 hover:border-cyan-400/50 hover:text-cyan-300 inline-flex items-center gap-1 font-mono"
+              className="min-h-0 px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 text-white/80 hover:border-cyan-400/50 hover:text-cyan-300 inline-flex items-center gap-1 font-mono"
             >
               <ArrowUp className="w-3 h-3" />
               Top

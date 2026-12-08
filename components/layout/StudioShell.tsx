@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   Film,
@@ -15,20 +15,23 @@ import {
   Code2,
   Github,
   ArrowUp,
-  ArrowUpRight,
   Zap,
   ScanText,
   Shapes,
   Workflow,
   Rocket,
   Search,
+  AlertCircle,
+  ShieldCheck,
 } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
 import type { SeoToolEntry } from "@/lib/seo/toolLandingCatalog";
+import { detectBrowserCapabilities } from "@/lib/runtime/deviceProfile";
 import { PwaRegister } from "@/components/pwa/PwaRegister";
 import { EmbedGeneratorModal } from "@/components/shared/EmbedGeneratorModal";
 import { CommandPaletteModal } from "@/components/shared/CommandPaletteModal";
 import { HeroSection } from "./HeroSection";
+import { FaqSection } from "./FaqSection";
 import { AboutSection } from "./AboutSection";
 import { FooterSection } from "./FooterSection";
 
@@ -66,7 +69,7 @@ export const STUDIO_TOOLS: ToolNavMeta[] = [
     shortName: "PDF Editor",
     tagline:
       "Merge, Split, Reorder, Annotate, Sign, Redact, Compress & Images → PDF",
-    badge: "Lossless",
+    badge: "Vector + Redact",
     shortcut: "Alt+4",
   },
   {
@@ -149,6 +152,11 @@ export interface StudioShellProps {
   children: React.ReactNode;
 }
 
+const emptySubscribe = () => () => {};
+const getFallbackNoticeSnapshot = () =>
+  detectBrowserCapabilities().fallbackNotice;
+const getServerFallbackNotice = () => null;
+
 export function StudioShell({
   activeTool,
   onSelectTool,
@@ -159,6 +167,12 @@ export function StudioShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showEmbedModal, setShowEmbedModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [dismissedCapNotice, setDismissedCapNotice] = useState(false);
+  const browserFallbackNotice = useSyncExternalStore(
+    emptySubscribe,
+    getFallbackNoticeSnapshot,
+    getServerFallbackNotice
+  );
   const [scrollState, setScrollState] = useState({ pct: 0, elevated: false, showTopBtn: false });
   const currentMeta =
     STUDIO_TOOLS.find((t) => t.id === activeTool) ?? STUDIO_TOOLS[0];
@@ -305,8 +319,21 @@ export function StudioShell({
               href="/tools"
               className="text-white/75 hover:text-cyan-300 transition-colors"
             >
-              Workflows (36)
+              All Tools (36)
             </Link>
+            <Link
+              href="/privacy"
+              className="text-white/75 hover:text-cyan-300 transition-colors inline-flex items-center gap-1"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Privacy</span>
+            </Link>
+            <a
+              href="#faq"
+              className="text-white/75 hover:text-cyan-300 transition-colors"
+            >
+              FAQ
+            </a>
             <button
               type="button"
               onClick={() => setShowEmbedModal(true)}
@@ -316,28 +343,13 @@ export function StudioShell({
               <span>Embed</span>
             </button>
             <a
-              href="#about"
-              className="text-white/75 hover:text-cyan-300 transition-colors"
-            >
-              About
-            </a>
-            <a
               href="https://github.com/TFC47/Zero-Frames"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-white/75 hover:text-cyan-300 transition-colors inline-flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 transition-all inline-flex items-center gap-1.5"
             >
-              <Github className="w-4 h-4" />
-              <span className="hidden lg:inline">GitHub</span>
-            </a>
-            <a
-              href="https://nxt-apex.vercel.app"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 hover:-translate-y-0.5 transition-all inline-flex items-center gap-1"
-            >
-              <span>Nxt Apex</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              <Github className="w-3.5 h-3.5" />
+              <span>GitHub</span>
             </a>
           </nav>
 
@@ -406,7 +418,7 @@ export function StudioShell({
               </div>
 
               <div className="space-y-1.5">
-                <p className="px-2 text-xs font-mono uppercase tracking-wider text-white/45">
+                <p className="px-2 text-xs font-mono uppercase tracking-wider text-white/60">
                   All 10 Open-Source Tools
                 </p>
                 {STUDIO_TOOLS.map((tool, idx) => {
@@ -453,22 +465,20 @@ export function StudioShell({
             </div>
 
             <div className="pt-4 border-t border-white/10 space-y-2.5">
-              <a
-                href="#about"
+              <Link
+                href="/privacy"
                 onClick={() => setMobileMenuOpen(false)}
                 className="block w-full py-2.5 px-3 rounded-xl text-xs font-medium bg-white/5 border border-white/15 text-white text-center"
               >
-                About Zero-Frames &amp; Nxt Apex
-              </a>
-              <a
-                href="https://nxt-apex.vercel.app"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-cyan-400 text-black flex items-center justify-center gap-1.5"
+                Privacy Policy &amp; File Limits
+              </Link>
+              <Link
+                href="/faq"
+                onClick={() => setMobileMenuOpen(false)}
+                className="block w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-cyan-400 text-black text-center"
               >
-                <span>Visit Nxt Apex</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </a>
+                FAQ &amp; Browser Support
+              </Link>
             </div>
           </aside>
         </div>
@@ -530,7 +540,7 @@ export function StudioShell({
                     className={`hidden xl:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded ${
                       active
                         ? "bg-black/15 text-black"
-                        : "bg-white/[0.04] text-white/45"
+                        : "bg-white/[0.04] text-white/65"
                     }`}
                   >
                     {t.shortcut.replace("Alt+", "⌥")}
@@ -582,6 +592,24 @@ export function StudioShell({
           </div>
         </div>
 
+        {/* Browser Runtime Fallback Notice */}
+        {browserFallbackNotice && !dismissedCapNotice && (
+          <div className="bg-[#081216] border border-cyan-400/35 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-white/85">
+            <span className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>{browserFallbackNotice}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setDismissedCapNotice(true)}
+              className="min-h-0 p-1 rounded-lg text-white/65 hover:text-white hover:bg-white/10"
+              aria-label="Dismiss compatibility notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Active Module Workspace */}
         <div>{children}</div>
 
@@ -606,10 +634,13 @@ export function StudioShell({
         )}
       </main>
 
+      {/* Transparency, Privacy & Limits FAQ */}
+      <FaqSection />
+
       {/* About Section */}
       <AboutSection />
 
-      {/* Nxt Apex Affiliated Footer */}
+      {/* Footer */}
       <FooterSection
         tools={STUDIO_TOOLS}
         onSelectToolAndScroll={handleSelectAndScroll}
@@ -626,24 +657,24 @@ export function StudioShell({
             const isActive = tool.id === activeTool;
             const mobileLabel =
               tool.id === "image-converter"
-                ? "Image"
+                ? "Images"
                 : tool.id === "media-converter"
-                  ? "A/V"
+                  ? "Media"
                   : tool.id === "gif-studio"
-                    ? "GIF"
+                    ? "GIFs"
                     : tool.id === "pdf-editor"
-                      ? "PDF"
+                      ? "PDF Edit"
                       : tool.id === "pdf-to-image"
-                        ? "PDF→Img"
+                        ? "PDF Img"
                         : tool.id === "bg-remover"
-                          ? "AI BG"
+                          ? "Cutout"
                           : tool.id === "ocr-tool"
                             ? "OCR"
                             : tool.id === "svg-icons"
                               ? "SVG"
                               : tool.id === "pipelines"
-                                ? "Flow"
-                                : "Launch";
+                                ? "Flows"
+                                : "Mockups";
             const isDirty = dirtyTools?.has(tool.id) ?? false;
             return (
               <button

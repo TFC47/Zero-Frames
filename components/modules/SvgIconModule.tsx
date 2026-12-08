@@ -448,6 +448,8 @@ export function SvgIconModule() {
               onFilesAccepted={handleSvgFileDrop}
               multiple={false}
               compact
+              maxSizeBytes={15 * 1024 * 1024}
+              limitNote="Up to 15 MB per SVG · 100% in-browser XML optimization"
               accent="cyan"
               accept={{ "image/svg+xml": [".svg"] }}
               title="Drop any .svg icon or paste markup below"
@@ -613,6 +615,8 @@ export function SvgIconModule() {
               onFilesAccepted={handleIconFileDrop}
               multiple={false}
               compact={Boolean(iconSourceFile)}
+              maxSizeBytes={25 * 1024 * 1024}
+              limitNote="Up to 25 MB · Pure-TS .ico & PNG rasterization in browser"
               accent="cyan"
               accept={{
                 "image/svg+xml": [".svg"],

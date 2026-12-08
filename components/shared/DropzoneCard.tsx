@@ -11,6 +11,7 @@ export interface DropzoneCardProps {
   multiple?: boolean;
   maxFiles?: number;
   maxSizeBytes?: number;
+  limitNote?: string;
   title?: string;
   subtitle?: string;
   formatBadges?: string[];
@@ -24,7 +25,8 @@ export function DropzoneCard({
   accept,
   multiple = true,
   maxFiles,
-  maxSizeBytes = 2 * 1024 * 1024 * 1024, // 2GB default safety cap
+  maxSizeBytes = 250 * 1024 * 1024, // 250MB realistic browser memory ceiling
+  limitNote,
   title = "Drop files here or click to browse",
   subtitle = "Supports batch drag-and-drop with instant local validation",
   formatBadges = [],
@@ -105,7 +107,7 @@ export function DropzoneCard({
     return (
       <div className="space-y-2">
         <div
-          {...getRootProps()}
+          {...getRootProps({ role: "button", "aria-label": title })}
           className={`group border border-dashed rounded-xl px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 transition-all duration-200 cursor-pointer ${
             disabled
               ? "opacity-50 cursor-not-allowed border-white/10 bg-[#060606]"
@@ -125,7 +127,7 @@ export function DropzoneCard({
             </div>
             <div>
               <p className="text-sm font-medium text-white">{title}</p>
-              <p className="text-xs text-white/50">
+              <p className="text-xs text-white/65">
                 {multiple
                   ? "Drop more files to append to queue"
                   : "Drop a file to replace current"}
@@ -143,7 +145,7 @@ export function DropzoneCard({
                 </span>
               ))}
               {formatBadges.length > 5 && (
-                <span className="text-xs font-mono text-white/50">
+                <span className="text-xs font-mono text-white/60">
                   +{formatBadges.length - 5}
                 </span>
               )}
@@ -168,7 +170,7 @@ export function DropzoneCard({
   return (
     <div className="space-y-3">
       <div
-        {...getRootProps()}
+        {...getRootProps({ role: "button", "aria-label": title })}
         className={`group relative overflow-hidden border-2 border-dashed rounded-2xl p-6 sm:p-10 lg:p-14 flex flex-col items-center justify-center text-center transition-all duration-300 cursor-pointer ${
           disabled
             ? "opacity-50 cursor-not-allowed border-white/10 bg-[#060606]"
@@ -243,8 +245,7 @@ export function DropzoneCard({
         <div className="relative mb-5">
           <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-all duration-200 group-hover:scale-[1.04] bg-cyan-400/15 border-cyan-400/45 text-cyan-300 group-hover:bg-cyan-400 group-hover:text-black">
             <UploadCloud className="w-4 h-4" />
-            <span className="sm:hidden">Tap to Choose Files</span>
-            <span className="hidden sm:inline">Click or Drop Files Here</span>
+            <span>Drop or Select Files</span>
           </span>
         </div>
 
@@ -256,7 +257,7 @@ export function DropzoneCard({
                 className={`text-xs font-mono uppercase tracking-wider px-2 py-0.5 rounded-md border transition-colors ${
                   isDragActive
                     ? "border-cyan-400/60 bg-cyan-400/15 text-cyan-200"
-                    : "bg-black border-white/15 text-white/75 group-hover:border-cyan-400/35 group-hover:text-cyan-200"
+                    : "bg-black border-white/15 text-white/80 group-hover:border-cyan-400/35 group-hover:text-cyan-200"
                 }`}
               >
                 {fmt}
@@ -265,9 +266,9 @@ export function DropzoneCard({
           </div>
         )}
 
-        <p className="relative mt-4 text-xs text-white/45 font-mono">
-          {multiple ? "Batch upload enabled" : "Single file workspace"} • Up to{" "}
-          {formatBytes(maxSizeBytes, 0)} per file
+        <p className="relative mt-4 text-xs text-white/60 font-mono">
+          {limitNote ||
+            `${multiple ? "Batch upload enabled" : "Single file workspace"} • Realistic limit: ${formatBytes(maxSizeBytes, 0)} per file`}
         </p>
       </div>
 

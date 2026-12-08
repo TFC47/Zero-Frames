@@ -324,6 +324,56 @@ async function segmentImageFileToAlpha(params: {
   return { imgEl, width: w, height: h, origRgba: origData, rawAlpha, refinedAlpha };
 }
 
+const MODEL_METADATA: Record<
+  AiModelChoice,
+  { shortLabel: string; sizeHint: string }
+> = {
+  isnet_quint8: { shortLabel: "ISNet INT8 (Fast)", sizeHint: "~42 MB · Mobile" },
+  isnet_fp16: { shortLabel: "ISNet FP16 (Default)", sizeHint: "~84 MB · Balanced" },
+  isnet: { shortLabel: "ISNet FP32 (Ultra)", sizeHint: "~168 MB · Large" },
+};
+
+const DEMO_BEFORE_SVG_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" width="640" height="420">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#0f172a"/>
+        <stop offset="50%" stop-color="#164e63"/>
+        <stop offset="100%" stop-color="#090d14"/>
+      </linearGradient>
+      <radialGradient id="halo" cx="50%" cy="42%" r="45%">
+        <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.35"/>
+        <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <rect width="640" height="420" fill="url(#bg)"/>
+    <circle cx="320" cy="185" r="190" fill="url(#halo)"/>
+    <g stroke="#22d3ee" stroke-opacity="0.18" stroke-width="1">
+      <line x1="0" y1="90" x2="640" y2="90"/>
+      <line x1="0" y1="330" x2="640" y2="330"/>
+      <line x1="160" y1="0" x2="160" y2="420"/>
+      <line x1="480" y1="0" x2="480" y2="420"/>
+    </g>
+    <rect x="200" y="95" width="240" height="250" rx="44" fill="#18181b" stroke="#ffffff" stroke-opacity="0.25" stroke-width="3"/>
+    <circle cx="320" cy="195" r="76" fill="#090d0f" stroke="#22d3ee" stroke-width="6"/>
+    <circle cx="320" cy="195" r="44" fill="#000000" stroke="#67e8f9" stroke-width="3"/>
+    <circle cx="304" cy="180" r="12" fill="#ffffff" fill-opacity="0.85"/>
+    <circle cx="395" cy="126" r="10" fill="#22d3ee"/>
+    <text x="320" y="388" text-anchor="middle" fill="#cbd5e1" font-family="sans-serif" font-size="14" font-weight="600">ORIGINAL SCENE BACKDROP</text>
+  </svg>`
+)}`;
+
+const DEMO_AFTER_SVG_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" width="640" height="420">
+    <ellipse cx="320" cy="354" rx="115" ry="14" fill="#000000" fill-opacity="0.45"/>
+    <rect x="200" y="95" width="240" height="250" rx="44" fill="#18181b" stroke="#22d3ee" stroke-width="3"/>
+    <circle cx="320" cy="195" r="76" fill="#090d0f" stroke="#22d3ee" stroke-width="6"/>
+    <circle cx="320" cy="195" r="44" fill="#000000" stroke="#67e8f9" stroke-width="3"/>
+    <circle cx="304" cy="180" r="12" fill="#ffffff" fill-opacity="0.85"/>
+    <circle cx="395" cy="126" r="10" fill="#22d3ee"/>
+  </svg>`
+)}`;
+
 const BACKDROP_SWATCHES = [
   "#ffffff",
   "#000000",
@@ -762,6 +812,50 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
     runAiSegmentation(file, modelChoice);
   };
 
+  const handleLoadSampleSubject = async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 640;
+    canvas.height = 480;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const grad = ctx.createLinearGradient(0, 0, 640, 480);
+    grad.addColorStop(0, "#102a36");
+    grad.addColorStop(1, "#060b10");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 640, 480);
+
+    // Crisp foreground camera object on studio backdrop for testing segmentation + brush
+    ctx.fillStyle = "#18181b";
+    ctx.beginPath();
+    ctx.roundRect(185, 115, 270, 230, 38);
+    ctx.fill();
+    ctx.strokeStyle = "#e4e4e7";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.fillStyle = "#080d0f";
+    ctx.beginPath();
+    ctx.arc(320, 230, 74, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#22d3ee";
+    ctx.lineWidth = 7;
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(302, 212, 14, 0, Math.PI * 2);
+    ctx.fill();
+
+    const blob = await new Promise<Blob | null>((res) =>
+      canvas.toBlob((b) => res(b), "image/png")
+    );
+    if (!blob) return;
+    handleFileAccepted([
+      new File([blob], "sample-camera-product.png", { type: "image/png" }),
+    ]);
+  };
+
   useEffect(() => {
     const dirty = Boolean(sourceFile || batchItems.length > 0);
     window.dispatchEvent(
@@ -987,25 +1081,28 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
-                    { id: "isnet", label: "FP32 Ultra" },
-                    { id: "isnet_fp16", label: "FP16 Default" },
-                    { id: "isnet_quint8", label: "INT8 Fast" },
+                    { id: "isnet", label: "FP32 (~168 MB)" },
+                    { id: "isnet_fp16", label: "FP16 (~84 MB)" },
+                    { id: "isnet_quint8", label: "INT8 (~42 MB)" },
                   ] as const
                 ).map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => setModelChoice(m.id)}
-                    className={`py-1.5 rounded-lg text-xs font-mono border ${
+                    className={`py-1.5 rounded-lg text-[11px] font-mono border ${
                       modelChoice === m.id
                         ? "bg-cyan-400 text-black border-cyan-400 font-semibold"
-                        : "bg-black border-white/15 text-white/65 hover:text-white"
+                        : "bg-black border-white/15 text-white/70 hover:text-white"
                     }`}
                   >
                     {m.label}
                   </button>
                 ))}
               </div>
+              <p className="text-[11px] text-white/60 leading-snug">
+                First run downloads the selected ONNX model weights once and caches them locally.
+              </p>
             </div>
 
             <div className="space-y-2 pt-2 border-t border-white/10">
@@ -1143,6 +1240,8 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               onFilesAccepted={enqueueBatchFiles}
               multiple
               compact={batchItems.length > 0}
+              maxSizeBytes={35 * 1024 * 1024}
+              limitNote="Up to 35 MB per image · Runs 100% locally in WebGPU / WASM memory"
               accent="cyan"
               accept={{
                 "image/png": [".png"],
@@ -1242,35 +1341,55 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1 rounded-xl bg-black border border-white/15 p-1 text-xs font-mono w-full sm:w-auto">
-              {(
-                [
-                  { id: "isnet", label: "ISNet FP32 (Ultra)" },
-                  { id: "isnet_fp16", label: "ISNet FP16 (Default)" },
-                  { id: "isnet_quint8", label: "ISNet INT8 (Fast)" },
-                ] as const
-              ).map((m) => {
-                const active = modelChoice === m.id;
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 rounded-xl bg-black border border-white/15 p-1.5 text-xs font-mono w-full sm:w-auto">
+              {(["isnet", "isnet_fp16", "isnet_quint8"] as const).map((id) => {
+                const meta = MODEL_METADATA[id];
+                const active = modelChoice === id;
                 return (
                   <button
-                    key={m.id}
-                    onClick={() => setModelChoice(m.id)}
-                    className={`px-3 py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
+                    key={id}
+                    type="button"
+                    onClick={() => setModelChoice(id)}
+                    className={`px-3 py-1.5 rounded-lg transition-colors flex flex-col items-center justify-center leading-tight ${
                       active
                         ? "bg-cyan-400 text-black font-semibold"
-                        : "text-white/60 hover:text-white"
+                        : "text-white/75 hover:text-white"
                     }`}
                   >
-                    {m.label}
+                    <span>{meta.shortLabel}</span>
+                    <span
+                      className={`text-[10px] ${
+                        active ? "text-black/80" : "text-cyan-300"
+                      }`}
+                    >
+                      {meta.sizeHint}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
 
+          <div className="bg-[#081216] border border-cyan-400/35 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-white/80">
+            <span>
+              <strong className="text-cyan-300 font-mono">First-Run Model Notice:</strong>{" "}
+              Runs strictly in browser memory. Choosing {MODEL_METADATA[modelChoice].shortLabel} downloads{" "}
+              <strong className="text-white">{MODEL_METADATA[modelChoice].sizeHint.split(" ·")[0]}</strong> once into local browser cache.
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleLoadSampleSubject()}
+              className="px-3 py-1 rounded-lg bg-cyan-400 text-black font-semibold hover:bg-cyan-300 shrink-0"
+            >
+              Try Live Sample Cutout
+            </button>
+          </div>
+
           <DropzoneCard
             onFilesAccepted={handleFileAccepted}
             multiple
+            maxSizeBytes={35 * 1024 * 1024}
+            limitNote="Up to 35 MB per image · Zero server upload (WebGPU / WASM ONNX)"
             accent="cyan"
             accept={{
               "image/png": [".png"],
@@ -1283,6 +1402,34 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
             subtitle="Single drop launches Interactive Touch-Up Canvas; dropping multiple images auto-switches to Batch AI Queue"
             formatBadges={["PNG", "JPG", "WEBP", "AVIF", "BMP"]}
           />
+
+          {/* Interactive Built-In Before/After Proof Showcase */}
+          <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+                  Interactive Cutout Preview Proof
+                </h3>
+                <p className="text-xs text-white/65">
+                  Drag the handle to inspect alpha segmentation &amp; checkerboard transparency before downloading the model
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleLoadSampleSubject()}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-black hover:bg-cyan-300"
+              >
+                Open Sample in Editor →
+              </button>
+            </div>
+            <BeforeAfterSlider
+              beforeUrl={DEMO_BEFORE_SVG_URL}
+              afterUrl={DEMO_AFTER_SVG_URL}
+              beforeLabel="Original Scene"
+              afterLabel="Transparent Cutout"
+              aspectClassName="max-h-64"
+            />
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1293,7 +1440,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-white flex items-center gap-1.5">
                   <Brush className="w-3.5 h-3.5 text-cyan-400" />
-                  100% Perfection Touch-Up Brush
+                  Manual Edge Touch-Up Brush
                 </h3>
                 <div className="flex items-center gap-1">
                   <button

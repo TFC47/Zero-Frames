@@ -348,6 +348,8 @@ export function LaunchKitModule() {
               }}
               multiple={false}
               compact={Boolean(sourceFile)}
+              maxSizeBytes={35 * 1024 * 1024}
+              limitNote="Up to 35 MB · 100% local Canvas composition"
               accent="cyan"
               accept={{
                 "image/png": [".png"],
@@ -587,6 +589,8 @@ export function LaunchKitModule() {
               }}
               multiple={false}
               compact={Boolean(sourceFile)}
+              maxSizeBytes={35 * 1024 * 1024}
+              limitNote="Up to 35 MB · 100% local Canvas mockup framing"
               accent="cyan"
               accept={{
                 "image/png": [".png"],

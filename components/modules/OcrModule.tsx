@@ -384,6 +384,8 @@ export function OcrModule() {
             onFilesAccepted={(files) => void runBatchInvoiceExtract(files)}
             multiple
             compact={invoiceRecords.length > 0}
+            maxSizeBytes={150 * 1024 * 1024}
+            limitNote="Up to 150 MB · First OCR run downloads ~4–15 MB language weights into browser cache"
             accent="cyan"
             accept={{
               "application/pdf": [".pdf"],
@@ -538,6 +540,9 @@ export function OcrModule() {
               </option>
             ))}
           </select>
+          <p className="text-[11px] text-white/60 leading-snug">
+            First recognition fetches ~4–15 MB language traineddata once into browser storage. Documents never leave your device.
+          </p>
         </div>
 
         {sourceFile && (
@@ -622,6 +627,8 @@ export function OcrModule() {
           onFilesAccepted={handleFilesAccepted}
           multiple={false}
           compact={Boolean(sourceFile)}
+          maxSizeBytes={150 * 1024 * 1024}
+          limitNote="Up to 150 MB per document · Runs 100% inside browser Tesseract WASM"
           accent="cyan"
           accept={{
             "application/pdf": [".pdf"],

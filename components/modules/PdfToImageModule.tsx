@@ -612,6 +612,8 @@ export function PdfToImageModule() {
             accept={{ "application/pdf": [".pdf"] }}
             multiple
             compact={pages.length > 0}
+            maxSizeBytes={150 * 1024 * 1024}
+            limitNote="Up to 150 MB per PDF · Rendered 100% locally in browser memory"
             title={
               pages.length > 0
                 ? "Drop more PDFs to append pages"

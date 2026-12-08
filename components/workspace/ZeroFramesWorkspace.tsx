@@ -228,12 +228,12 @@ export function ZeroFramesWorkspace({
             </span>
           </div>
           <a
-            href="https://nxt-apex.vercel.app"
+            href="/"
             target="_blank"
             rel="noopener noreferrer"
             className="text-cyan-300 hover:text-white inline-flex items-center gap-1 font-mono"
           >
-            <span>Powered by Zero-Frames · Nxt Apex</span>
+            <span>Open Full Zero-Frames Toolkit</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
           </a>
         </div>

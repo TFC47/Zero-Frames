@@ -116,7 +116,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
               </>
             )}
             {item.statusText && (
-              <span className="text-white/50 font-sans">• {item.statusText}</span>
+              <span className="text-white/65 font-sans">• {item.statusText}</span>
             )}
             {extraMetaNode}
           </div>
@@ -196,7 +196,8 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
             <button
               onClick={() => onRemove(item.id)}
               title="Remove from queue"
-              className="p-2 rounded-lg text-white/45 hover:text-white hover:bg-white/10 transition-colors"
+              aria-label={`Remove ${item.file.name}`}
+              className="p-2 rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition-colors"
             >
               <Trash2 className="w-4 h-4" />
             </button>

@@ -123,3 +123,95 @@ export function scheduleIdleVendorPrewarm(): void {
     setTimeout(runPrewarm, 2500);
   }
 }
+
+export interface BrowserCapabilityStatus {
+  wasmSupported: boolean;
+  webGpuSupported: boolean;
+  webCodecsSupported: boolean;
+  sharedArrayBuffer: boolean;
+  isSafariIOS: boolean;
+  hasFallbackNotice: boolean;
+  fallbackNotice: string | null;
+}
+
+/**
+ * Inspects browser runtime APIs (WASM, WebGPU, WebCodecs, SharedArrayBuffer, iOS Safari)
+ * so the workspace can expose an honest compatibility notice when fallbacks are active.
+ */
+export function detectBrowserCapabilities(): BrowserCapabilityStatus {
+  if (typeof window === "undefined" || typeof navigator === "undefined") {
+    return {
+      wasmSupported: true,
+      webGpuSupported: false,
+      webCodecsSupported: false,
+      sharedArrayBuffer: false,
+      isSafariIOS: false,
+      hasFallbackNotice: false,
+      fallbackNotice: null,
+    };
+  }
+
+  const wasmSupported = typeof WebAssembly === "object";
+  const webGpuSupported =
+    typeof navigator !== "undefined" &&
+    "gpu" in (navigator as unknown as Record<string, unknown>);
+  const webCodecsSupported =
+    "VideoEncoder" in window && "VideoDecoder" in window;
+  const sharedArrayBuffer =
+    Boolean(window.crossOriginIsolated) && typeof SharedArrayBuffer !== "undefined";
+
+  const ua = navigator.userAgent || "";
+  const isIOS = /iP(hone|ad|od)/i.test(ua);
+  const isSafari = /Safari/i.test(ua) && !/CriOS|FxiOS|Chrome|Android/i.test(ua);
+  const isSafariIOS = isIOS && isSafari;
+
+  if (!wasmSupported) {
+    return {
+      wasmSupported,
+      webGpuSupported,
+      webCodecsSupported,
+      sharedArrayBuffer,
+      isSafariIOS,
+      hasFallbackNotice: true,
+      fallbackNotice:
+        "WebAssembly is disabled in this browser. Local PDF/OCR/WASM tools require a modern browser with WASM enabled.",
+    };
+  }
+
+  if (isSafariIOS) {
+    return {
+      wasmSupported,
+      webGpuSupported,
+      webCodecsSupported,
+      sharedArrayBuffer,
+      isSafariIOS,
+      hasFallbackNotice: true,
+      fallbackNotice:
+        "iOS Safari detected: AI cutouts & FFmpeg automatically switch to single-threaded CPU/WASM compatibility mode to avoid mobile memory limits.",
+    };
+  }
+
+  if (!webCodecsSupported || !sharedArrayBuffer) {
+    return {
+      wasmSupported,
+      webGpuSupported,
+      webCodecsSupported,
+      sharedArrayBuffer,
+      isSafariIOS,
+      hasFallbackNotice: true,
+      fallbackNotice: !sharedArrayBuffer
+        ? "Multi-thread SharedArrayBuffer unavailable in this context — FFmpeg automatically uses safe single-threaded WASM fallback."
+        : "Hardware WebCodecs GPU encoding unavailable in this browser — video conversion uses single/multi-threaded FFmpeg WASM fallback.",
+    };
+  }
+
+  return {
+    wasmSupported,
+    webGpuSupported,
+    webCodecsSupported,
+    sharedArrayBuffer,
+    isSafariIOS,
+    hasFallbackNotice: false,
+    fallbackNotice: null,
+  };
+}

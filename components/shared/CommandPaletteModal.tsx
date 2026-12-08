@@ -162,7 +162,7 @@ export function CommandPaletteModal({
               }
             }}
             placeholder="Search any tool or workflow (e.g., HEIC, compress, redact, invoice, ICO)..."
-            className="flex-1 bg-transparent text-sm text-white placeholder:text-white/40 focus:outline-none"
+            className="flex-1 bg-transparent text-sm text-white placeholder:text-white/55 focus:outline-none"
           />
           <button
             type="button"
@@ -181,7 +181,7 @@ export function CommandPaletteModal({
               <p className="text-sm font-medium text-white/70">
                 No matching tools or workflows
               </p>
-              <p className="text-xs text-white/45 font-mono">
+              <p className="text-xs text-white/60 font-mono">
                 Try searching &quot;pdf&quot;, &quot;webp&quot;, &quot;ocr&quot;, &quot;svg&quot;, or &quot;video&quot;
               </p>
             </div>
@@ -230,7 +230,7 @@ export function CommandPaletteModal({
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-white/50 truncate">
+                      <p className="text-xs text-white/65 truncate">
                         {entry.subtitle}
                       </p>
                     </div>
@@ -253,7 +253,7 @@ export function CommandPaletteModal({
         </div>
 
         {/* Footer Hints */}
-        <div className="px-4 py-2.5 border-t border-white/10 bg-black flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-white/45">
+        <div className="px-4 py-2.5 border-t border-white/10 bg-black flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-white/60">
           <span className="inline-flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5 text-cyan-400" />
             10 Engines • 36 SEO Presets

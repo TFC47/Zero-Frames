@@ -30,15 +30,12 @@ export default function ToolsDirectoryPage() {
               <ArrowLeft className="w-3.5 h-3.5" />
               Main Workspace
             </Link>
-            <a
-              href="https://nxt-apex.vercel.app"
-              target="_blank"
-              rel="noopener noreferrer"
+            <Link
+              href="/privacy"
               className="px-3.5 py-2 rounded-xl font-semibold bg-cyan-400 text-black hover:bg-cyan-300 inline-flex items-center gap-1"
             >
-              <span>Nxt Apex</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </a>
+              <span>Privacy &amp; Limits</span>
+            </Link>
           </div>
         </div>
       </header>
@@ -57,7 +54,7 @@ export default function ToolsDirectoryPage() {
             All Open-Source <span className="text-cyan-400">Zero-Frames</span> Workflows
           </h1>
           <p className="text-sm sm:text-base text-white/65">
-            Direct landing workspaces for every format conversion, PDF compliance workflow, invoice extractor, upscaler, and social launch kit — built by Nxt Apex.
+            Direct landing workspaces for every format conversion, PDF compliance workflow, invoice extractor, upscaler, and social launch kit.
           </p>
         </div>
 

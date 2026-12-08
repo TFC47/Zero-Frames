@@ -30,6 +30,8 @@ import {
   optimizeSvgMarkup,
 } from "@/lib/svg/svgOptimizer";
 import { TOOL_LANDING_CATALOG } from "@/lib/seo/toolLandingCatalog";
+import { TOP_LEVEL_TOOL_ROUTES } from "@/lib/seo/topLevelRoutes";
+import { detectBrowserCapabilities } from "@/lib/runtime/deviceProfile";
 
 test("decodeTiffToRgba round-trips uncompressed RGBA TIFF produced by encodeRgbaToTiff (Remedy #3)", async () => {
   const w = 6;
@@ -367,4 +369,22 @@ test("assertPipelineStepInput rejects mismatched file types cleanly", () => {
       ),
     /requires an image file/
   );
+});
+
+test("TOP_LEVEL_TOOL_ROUTES and detectBrowserCapabilities provide unique routes and safe SSR defaults", () => {
+  const slugs = new Set(TOP_LEVEL_TOOL_ROUTES.map((r) => r.slug));
+  assert.equal(slugs.size, TOP_LEVEL_TOOL_ROUTES.length);
+  for (const required of [
+    "image-converter",
+    "merge-pdf",
+    "remove-background",
+    "pdf-to-image",
+    "ocr",
+  ]) {
+    assert.ok(slugs.has(required), `Missing route /${required}`);
+  }
+
+  const caps = detectBrowserCapabilities();
+  assert.equal(caps.wasmSupported, true);
+  assert.equal(caps.hasFallbackNotice, false);
 });

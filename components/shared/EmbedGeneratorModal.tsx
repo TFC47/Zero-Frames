@@ -25,7 +25,7 @@ export function EmbedGeneratorModal({
       : "https://zero-frames.vercel.app";
 
   const embedUrl = `${origin}/embed?tool=${selectedTool}`;
-  const snippet = `<iframe src="${embedUrl}" title="Zero-Frames — Nxt Apex Open-Source Toolkit" width="100%" height="${heightPx}" style="border:1px solid rgba(34,211,238,0.3);border-radius:16px;background:#000;" allow="clipboard-write" loading="lazy"></iframe>\n<p style="font-size:12px;opacity:0.75;">Powered by <a href="${origin}" target="_blank" rel="noopener">Zero-Frames</a> by <a href="https://nxt-apex.vercel.app" target="_blank" rel="noopener">Nxt Apex</a></p>`;
+  const snippet = `<iframe src="${embedUrl}" title="Zero-Frames — Open-Source Toolkit" width="100%" height="${heightPx}" style="border:1px solid rgba(34,211,238,0.3);border-radius:16px;background:#000;" allow="clipboard-write" loading="lazy"></iframe>\n<p style="font-size:12px;opacity:0.75;">Powered by <a href="${origin}" target="_blank" rel="noopener">Zero-Frames</a></p>`;
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(snippet).catch(() => undefined);
@@ -51,8 +51,8 @@ export function EmbedGeneratorModal({
               <h3 className="text-base font-bold text-white">
                 Embed Zero-Frames Widget on Any Website
               </h3>
-              <p className="text-xs text-white/55">
-                Drop-in iframe widget running 100% locally for your visitors with Nxt Apex attribution
+              <p className="text-xs text-white/65">
+                Drop-in iframe widget for your docs or site running inside browser memory
               </p>
             </div>
           </div>

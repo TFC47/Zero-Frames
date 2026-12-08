@@ -129,6 +129,7 @@ export function ImageConverterModule() {
   const [scalePercent, setScalePercent] = useState<number>(75);
   const [lockAspectRatio, setLockAspectRatio] = useState<boolean>(true);
   const [stripExif, setStripExif] = useState<boolean>(true);
+  const [forceLocalOnly, setForceLocalOnly] = useState<boolean>(false);
 
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
@@ -399,7 +400,7 @@ export function ImageConverterModule() {
               const effResizeMode: ResizeMode =
                 effScale !== undefined ? "percent" : resizeMode;
 
-              if (!isStaticOnlyMode() && (targetFormat === "avif" || targetFormat === "tiff")) {
+              if (!forceLocalOnly && !isStaticOnlyMode() && (targetFormat === "avif" || targetFormat === "tiff")) {
                 const fd = new FormData();
                 fd.append("file", item.file);
                 fd.append("targetFormat", targetFormat);
@@ -452,7 +453,7 @@ export function ImageConverterModule() {
               : createUrl(solved.artifact.previewBlob);
           extraStatusText = `${solved.metBudget ? "Fit" : "Min"} ${formatBytes(solved.bytes)} · Q${Math.round(solved.qualityUsed * 100)}%`;
         } else {
-          if (!isStaticOnlyMode() && item.file.size <= SERVER_UPLOAD_SAFE_BYTES) {
+          if (!forceLocalOnly && !isStaticOnlyMode() && item.file.size <= SERVER_UPLOAD_SAFE_BYTES) {
             try {
               const fd = new FormData();
               fd.append("file", item.file);
@@ -610,6 +611,7 @@ export function ImageConverterModule() {
     },
     [
       createUrl,
+      forceLocalOnly,
       heightPx,
       imageMode,
       lockAspectRatio,
@@ -728,7 +730,11 @@ export function ImageConverterModule() {
               {imageMode === "upscale" ? "Local Upscaler" : "Output Settings"}
             </h2>
             <span className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 px-2 py-0.5 rounded">
-              {imageMode === "upscale" ? "Super-Res 2×/4×" : "Sharp Engine"}
+              {imageMode === "upscale"
+                ? "Super-Res 2×/4×"
+                : forceLocalOnly || isStaticOnlyMode()
+                  ? "100% Browser Local"
+                  : "Hybrid (≤3.8MB)"}
             </span>
           </div>
 
@@ -1134,14 +1140,14 @@ export function ImageConverterModule() {
               <div className="flex items-center gap-2.5">
                 <ShieldCheck
                   className={`w-4 h-4 ${
-                    stripExif ? "text-cyan-400" : "text-white/40"
+                    stripExif ? "text-cyan-400" : "text-white/55"
                   }`}
                 />
                 <div>
                   <span className="text-xs font-medium text-white block">
                     Strip EXIF & GPS Metadata
                   </span>
-                  <span className="text-xs text-white/45">
+                  <span className="text-xs text-white/60">
                     Auto-orients rotation, removes camera & location tags
                   </span>
                 </div>
@@ -1150,6 +1156,30 @@ export function ImageConverterModule() {
                 type="checkbox"
                 checked={stripExif}
                 onChange={(e) => setStripExif(e.target.checked)}
+                className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
+              />
+            </label>
+
+            <label className="flex items-center justify-between cursor-pointer group pt-2 border-t border-white/10">
+              <div className="flex items-center gap-2.5">
+                <Lock
+                  className={`w-4 h-4 ${
+                    forceLocalOnly ? "text-cyan-400" : "text-white/55"
+                  }`}
+                />
+                <div>
+                  <span className="text-xs font-medium text-white block">
+                    Force 100% Local Browser Mode
+                  </span>
+                  <span className="text-xs text-white/60">
+                    Bypass ≤ 3.8 MB server accelerator; zero network uploads
+                  </span>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={forceLocalOnly}
+                onChange={(e) => setForceLocalOnly(e.target.checked)}
                 className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
               />
             </label>
@@ -1194,6 +1224,8 @@ export function ImageConverterModule() {
             accept={ACCEPTED_IMAGE_TYPES}
             multiple
             compact={items.length > 0}
+            maxSizeBytes={50 * 1024 * 1024}
+            limitNote="Up to 50 MB per image · > 3.8 MB runs locally in Canvas (toggle Force Local for 0 server requests)"
             accent="cyan"
             title={
               items.length > 0

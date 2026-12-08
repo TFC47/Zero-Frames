@@ -397,6 +397,8 @@ export function PipelineModule() {
               onFilesAccepted={(files) => void handleRunPreflightAudit(files)}
               multiple
               compact={auditReports.length > 0}
+              maxSizeBytes={100 * 1024 * 1024}
+              limitNote="Up to 100 MB per file · Audited & auto-repaired in browser memory"
               accent="cyan"
               accept={{
                 "image/jpeg": [".jpg", ".jpeg"],
@@ -856,6 +858,8 @@ export function PipelineModule() {
           }
           multiple
           compact={inputFiles.length > 0}
+          maxSizeBytes={100 * 1024 * 1024}
+          limitNote="Up to 100 MB per file · Executes strictly inside browser memory"
           accent="cyan"
           accept={{
             "image/jpeg": [".jpg", ".jpeg"],

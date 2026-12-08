@@ -487,7 +487,7 @@ export function GifStudioModule() {
                 <p className="text-xs sm:text-sm font-semibold truncate">
                   {tab.label}
                 </p>
-                <p className="text-xs text-white/45 truncate">{tab.sub}</p>
+                <p className="text-xs text-white/60 truncate">{tab.sub}</p>
               </div>
             </button>
           );
@@ -1015,6 +1015,8 @@ export function GifStudioModule() {
             <DropzoneCard
               onFilesAccepted={handleSingleSourceAccepted}
               multiple={false}
+              maxSizeBytes={250 * 1024 * 1024}
+              limitNote="Up to 250 MB in-browser WASM (≤ 3.8 MB optional server in Turbo mode)"
               accent="cyan"
               accept={
                 activeTab === "video-to-gif"
@@ -1038,7 +1040,7 @@ export function GifStudioModule() {
               subtitle={
                 activeTab === "video-to-gif"
                   ? "Supports interactive trim timeline, visual handle cropping, and 2-pass color palette synthesis"
-                  : "Lossless frame extraction with precision crop handles and live size comparison"
+                  : "Frame-accurate crop, resize, and palette optimization with live size comparison"
               }
               formatBadges={
                 activeTab === "video-to-gif"

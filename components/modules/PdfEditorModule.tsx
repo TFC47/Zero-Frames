@@ -2035,6 +2035,8 @@ export function PdfEditorModule() {
           onFilesAccepted={handlePdfFilesAccepted}
           accept={{ "application/pdf": [".pdf"] }}
           multiple
+          maxSizeBytes={150 * 1024 * 1024}
+          limitNote="Up to 150 MB per PDF · 100% local in-browser processing"
           accent="cyan"
           title="Drop one or multiple PDFs to edit, merge, sign, or split"
           subtitle="Drop multiple PDFs together to merge them instantly into a single interactive page timeline"

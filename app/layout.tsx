@@ -8,9 +8,9 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Zero Frames — All-in-One Media & Document Studio",
+  title: "Zero-Frames — Open-Source Media & Document Toolkit | Nxt Apex",
   description:
-    "High-performance studio for Audio/Video conversion, Image optimization, AI Background Removal, Complete PDF Editing, and 2-pass GIF synthesis.",
+    "Free, open-source toolkit by Nxt Apex for Audio/Video conversion, Image optimization, AI Background Removal, PDF Editing, PDF-to-Image export, and 2-pass GIF synthesis.",
 };
 
 export default function RootLayout({

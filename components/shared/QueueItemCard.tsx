@@ -104,7 +104,7 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
                       delta.tone === "positive"
                         ? "bg-cyan-400/15 text-cyan-300 border border-cyan-400/35"
                         : delta.tone === "negative"
-                          ? "bg-amber-400/15 text-amber-300 border border-amber-400/35"
+                          ? "bg-white/10 text-white/80 border border-white/20"
                           : "bg-white/10 text-white/70"
                     }`}
                   >
@@ -120,8 +120,8 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
           </div>
 
           {item.status === "error" && item.errorMessage && (
-            <p className="mt-1 text-xs text-amber-300 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+            <p className="mt-1 text-xs text-white/90 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-cyan-400" />
               <span className="truncate">{item.errorMessage}</span>
             </p>
           )}

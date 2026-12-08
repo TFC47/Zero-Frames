@@ -11,15 +11,15 @@
   --color-foreground: var(--foreground);
   --font-sans: "Nunito Variable", "Nunito", ui-rounded, system-ui, sans-serif;
   --font-mono: "Nunito Variable", ui-rounded, ui-monospace, monospace;
-  --text-xs: 0.82rem;
+  --text-xs: 0.8rem;
   --text-xs--line-height: 1.45;
-  --text-sm: 0.93rem;
+  --text-sm: 0.9125rem;
   --text-sm--line-height: 1.5;
 }
 
-/* Larger, rounded base typography. All rem-based Tailwind sizes scale from here. */
+/* Balanced, readable base typography. All rem-based Tailwind sizes scale from here. */
 html {
-  font-size: 17.5px;
+  font-size: 16.5px;
   scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
@@ -27,13 +27,13 @@ html {
 
 @media (min-width: 640px) {
   html {
-    font-size: 18.5px;
+    font-size: 17px;
   }
 }
 
-@media (min-width: 1280px) {
+@media (min-width: 1536px) {
   html {
-    font-size: 19.5px;
+    font-size: 17.5px;
   }
 }
 

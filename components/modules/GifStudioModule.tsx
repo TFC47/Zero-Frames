@@ -485,9 +485,9 @@ export function GifStudioModule() {
         })}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
-        {/* Left Studio Controls */}
-        <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Controls Sidebar */}
+        <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white">
               GIF Synthesis Controls
@@ -495,9 +495,9 @@ export function GifStudioModule() {
             <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-xs font-mono">
               <button
                 onClick={() => setEngineMode("hybrid")}
-                className={`px-2 py-0.5 rounded ${
+                className={`px-2 py-0.5 rounded transition-colors ${
                   engineMode === "hybrid"
-                    ? "bg-amber-400/15 text-amber-300 border border-amber-400/35"
+                    ? "bg-cyan-400 text-black font-semibold"
                     : "text-white/50 hover:text-white"
                 }`}
               >
@@ -653,12 +653,12 @@ export function GifStudioModule() {
                 )}
               </div>
 
-              {/* Special Gold Highlight Area: 2-Pass HD Palette Generation */}
+              {/* 2-Pass HD Palette Generation */}
               <div className="space-y-3 pt-2 border-t border-white/10">
                 <label className="flex items-center justify-between cursor-pointer">
                   <div>
-                    <span className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    <span className="text-xs font-semibold text-cyan-300 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
                       2-Pass HD Palette (palettegen)
                     </span>
                     <span className="text-xs text-white/45">
@@ -750,21 +750,21 @@ export function GifStudioModule() {
           )}
 
           {errorMsg && (
-            <p className="text-xs text-amber-300 bg-black border border-amber-400/50 rounded-lg p-2.5">
+            <p className="text-xs text-white bg-[#081216] border border-cyan-400/45 rounded-lg p-2.5">
               {errorMsg}
             </p>
           )}
         </div>
 
         {/* Right Interactive Canvas / Timeline / Frame Sequencer */}
-        <div className="lg:col-span-7 xl:col-span-8 space-y-4">
+        <div className="lg:col-span-8 space-y-4">
           {/* Output Preview Card when completed */}
           {outputUrl && outputBlob && (
             <div className="bg-[#060606] border border-cyan-400/45 rounded-2xl p-5 space-y-4 shadow-[0_0_30px_rgba(34,211,238,0.08)]">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <span className="text-xs font-mono uppercase text-amber-300 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="text-xs font-mono uppercase text-cyan-300 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
                     Synthesis Complete
                   </span>
                   <div className="flex items-center gap-2.5 mt-0.5 text-sm font-mono">
@@ -784,7 +784,7 @@ export function GifStudioModule() {
                         className={`text-xs px-2 py-0.5 rounded border ${
                           sizeComparison.tone === "positive"
                             ? "bg-cyan-400/15 border-cyan-400/35 text-cyan-300"
-                            : "bg-amber-400/15 border-amber-400/35 text-amber-300"
+                            : "bg-white/10 border-white/20 text-white/80"
                         }`}
                       >
                         {sizeComparison.label}
@@ -1006,7 +1006,7 @@ export function GifStudioModule() {
             <DropzoneCard
               onFilesAccepted={handleSingleSourceAccepted}
               multiple={false}
-              accent="gold"
+              accent="cyan"
               accept={
                 activeTab === "video-to-gif"
                   ? {
@@ -1038,7 +1038,7 @@ export function GifStudioModule() {
               }
             />
           ) : (
-            /* Loaded Video / GIF Interactive Crop & Trim Studio */
+              /* Loaded Video / GIF Interactive Crop & Trim Workspace */
             <div className="bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
               {/* Top Toolbar: Crop Toggle + Coordinates + Replace */}
               <div className="flex flex-wrap items-center justify-between gap-3 bg-black border border-white/15 rounded-xl p-3 font-mono text-xs">
@@ -1208,24 +1208,22 @@ export function GifStudioModule() {
                       <input
                         type="number"
                         min={0}
-                        max={Math.max(0, endTime - 0.1)}
+                        max={Math.max(0, Number((endTime - 0.1).toFixed(1)))}
                         step={0.1}
                         value={startTime}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const upper = Math.max(0, endTime - 0.1);
                           setStartTime(
-                            Math.max(
-                              0,
-                              Math.min(endTime - 0.1, Number(e.target.value))
-                            )
-                          )
-                        }
+                            Math.max(0, Math.min(upper, Number(e.target.value)))
+                          );
+                        }}
                         className="w-24 bg-[#060606] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
                       />
                       <button
                         onClick={() =>
                           setStartTime(
                             Number(
-                              Math.min(endTime - 0.1, currentTime).toFixed(1)
+                              Math.max(0, Math.min(endTime - 0.1, currentTime)).toFixed(1)
                             )
                           )
                         }
@@ -1241,18 +1239,19 @@ export function GifStudioModule() {
                       </label>
                       <input
                         type="number"
-                        min={startTime + 0.1}
+                        min={Math.min(videoDuration, Number((startTime + 0.1).toFixed(1)))}
                         max={videoDuration}
                         step={0.1}
                         value={endTime}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const lower = Math.min(videoDuration, startTime + 0.1);
                           setEndTime(
                             Math.min(
                               videoDuration,
-                              Math.max(startTime + 0.1, Number(e.target.value))
+                              Math.max(lower, Number(e.target.value))
                             )
-                          )
-                        }
+                          );
+                        }}
                         className="w-24 bg-[#060606] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
                       />
                       <button

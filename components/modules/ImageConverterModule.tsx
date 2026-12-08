@@ -216,15 +216,27 @@ export function ImageConverterModule() {
   const handleSelectFormat = (fmt: TargetImageFormat) => {
     setTargetFormat(fmt);
     setItems((prev) =>
-      prev.map((it) =>
-        it.status === "processing"
-          ? it
-          : {
-              ...it,
-              targetFormat: fmt.toUpperCase(),
-              status: it.status === "completed" ? "queued" : it.status,
-            }
-      )
+      prev.map((it) => {
+        if (it.status === "processing") return it;
+        if (it.status === "completed") {
+          if (it.outputUrl) revokeUrl(it.outputUrl);
+          return {
+            ...it,
+            targetFormat: fmt.toUpperCase(),
+            status: "queued",
+            progress: 0,
+            outputBlob: undefined,
+            outputUrl: undefined,
+            outputSize: undefined,
+            outputFilename: undefined,
+            statusText: undefined,
+          };
+        }
+        return {
+          ...it,
+          targetFormat: fmt.toUpperCase(),
+        };
+      })
     );
   };
 
@@ -528,9 +540,9 @@ export function ImageConverterModule() {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Control Panel */}
-        <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-6">
+        <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-6">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
               <Sliders className="w-4 h-4 text-cyan-400" />
@@ -576,13 +588,7 @@ export function ImageConverterModule() {
               <label className="text-xs font-medium text-white/65">
                 Quality / Compression
               </label>
-              <span
-                className={`text-xs font-mono font-semibold ${
-                  quality === 100 || targetFormat === "bmp"
-                    ? "text-amber-300"
-                    : "text-cyan-300"
-                }`}
-              >
+              <span className="text-xs font-mono font-semibold text-cyan-300">
                 {targetFormat === "bmp" ? "Lossless Raw" : `${quality}%`}
               </span>
             </div>
@@ -608,9 +614,7 @@ export function ImageConverterModule() {
                   onClick={() => setQuality(preset.val)}
                   className={`text-xs font-mono px-2 py-1 rounded border transition-colors ${
                     quality === preset.val
-                      ? preset.val === 100
-                        ? "bg-amber-400/15 border-amber-400/50 text-amber-300"
-                        : "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
+                      ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
                       : "bg-black border-white/10 text-white/50 hover:text-white"
                   }`}
                 >
@@ -622,12 +626,12 @@ export function ImageConverterModule() {
 
           {/* Resize Controls */}
           <div className="space-y-3 pt-2 border-t border-white/10">
-            <div className="flex items-center justify-between">
+            <div className="space-y-2">
               <label className="text-xs font-medium text-white/65 flex items-center gap-1.5">
                 <Maximize2 className="w-3.5 h-3.5 text-cyan-400" />
                 Resize Mode
               </label>
-              <div className="flex rounded-lg bg-black border border-white/15 p-0.5 text-xs">
+              <div className="grid grid-cols-3 gap-1 rounded-xl bg-black border border-white/15 p-1 text-xs">
                 {(
                   [
                     { id: "none", label: "Original" },
@@ -638,7 +642,7 @@ export function ImageConverterModule() {
                   <button
                     key={m.id}
                     onClick={() => setResizeMode(m.id)}
-                    className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                    className={`px-2 py-1.5 rounded-lg font-medium transition-colors ${
                       resizeMode === m.id
                         ? "bg-cyan-400 text-black font-semibold"
                         : "text-white/60 hover:text-white"
@@ -735,12 +739,12 @@ export function ImageConverterModule() {
                   onChange={(e) => setScalePercent(Number(e.target.value))}
                   className="w-full accent-cyan-400 cursor-pointer"
                 />
-                <div className="flex gap-1.5">
+                <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 xl:grid-cols-6 gap-1.5">
                   {[25, 50, 75, 100, 150, 200].map((pct) => (
                     <button
                       key={pct}
                       onClick={() => setScalePercent(pct)}
-                      className={`flex-1 py-1 rounded text-xs font-mono border ${
+                      className={`py-1 rounded text-xs font-mono border ${
                         scalePercent === pct
                           ? "bg-cyan-400/15 border-cyan-400/50 text-cyan-300"
                           : "bg-black border-white/10 text-white/50 hover:text-white"
@@ -808,7 +812,7 @@ export function ImageConverterModule() {
         </div>
 
         {/* Right Upload & Batch Queue Area */}
-        <div className="lg:col-span-7 xl:col-span-8 space-y-4">
+        <div className="lg:col-span-8 space-y-4">
           <DropzoneCard
             onFilesAccepted={handleFilesAccepted}
             accept={ACCEPTED_IMAGE_TYPES}
@@ -848,7 +852,7 @@ export function ImageConverterModule() {
                       className={`ml-1 px-1.5 py-0.5 rounded border ${
                         batchDelta.tone === "positive"
                           ? "bg-cyan-400/15 border-cyan-400/35 text-cyan-300"
-                          : "bg-amber-400/15 border-amber-400/35 text-amber-300"
+                          : "bg-white/10 border-white/20 text-white/80"
                       }`}
                     >
                       {batchDelta.label}
@@ -862,7 +866,7 @@ export function ImageConverterModule() {
                   <button
                     onClick={handleDownloadZip}
                     disabled={isZipping}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-black hover:bg-amber-300 transition-colors flex items-center gap-1.5 disabled:opacity-50 shadow-[0_0_16px_rgba(251,191,36,0.2)]"
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-black hover:bg-cyan-300 transition-colors flex items-center gap-1.5 disabled:opacity-50"
                   >
                     {isZipping ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -909,7 +913,7 @@ export function ImageConverterModule() {
           <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full p-5 space-y-4 shadow-2xl animate-zf-scale-in">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
                 <h3 className="text-base font-semibold text-white truncate">
                   Before / After Visual & Size Inspector
                 </h3>

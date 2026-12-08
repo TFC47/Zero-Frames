@@ -95,6 +95,21 @@ export async function loadPdfDocumentProxy(
   return loadingTask.promise;
 }
 
+export async function disposePdfDocumentProxy(
+  proxy: PDFDocumentProxy
+): Promise<void> {
+  try {
+    await proxy.cleanup();
+  } catch {
+    // Ignore cleanup errors during teardown
+  }
+  try {
+    await proxy.loadingTask?.destroy();
+  } catch {
+    // Ignore worker destroy errors during teardown
+  }
+}
+
 export interface RenderedPageBitmap {
   blob: Blob;
   widthPx: number;
@@ -109,7 +124,7 @@ export async function renderPdfPageToBlob(
   options: {
     scale?: number;
     addedRotationDeg?: number;
-    mimeType?: "image/png" | "image/jpeg";
+    mimeType?: "image/png" | "image/jpeg" | "image/webp";
     quality?: number;
   } = {}
 ): Promise<RenderedPageBitmap> {
@@ -130,36 +145,49 @@ export async function renderPdfPageToBlob(
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.floor(viewport.width));
   canvas.height = Math.max(1, Math.floor(viewport.height));
+  const widthPx = canvas.width;
+  const heightPx = canvas.height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas 2D context unavailable");
-
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  await page.render({
-    canvasContext: ctx,
-    canvas,
-    viewport,
-  }).promise;
 
   const mimeType = options.mimeType ?? "image/png";
   const quality = options.quality ?? 0.9;
 
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error("Canvas export failed"))),
-      mimeType,
-      quality
-    );
-  });
+  try {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, widthPx, heightPx);
 
-  return {
-    blob,
-    widthPx: canvas.width,
-    heightPx: canvas.height,
-    widthPt: baseViewport.width,
-    heightPt: baseViewport.height,
-  };
+    await page.render({
+      canvasContext: ctx,
+      canvas,
+      viewport,
+    }).promise;
+
+    let blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((b) => resolve(b), mimeType, quality);
+    });
+
+    if (mimeType === "image/webp" && (!blob || blob.type !== "image/webp")) {
+      blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob((b) => resolve(b), "image/png");
+      });
+    }
+
+    if (!blob) {
+      throw new Error("Canvas export failed");
+    }
+
+    return {
+      blob,
+      widthPx,
+      heightPx,
+      widthPt: baseViewport.width,
+      heightPt: baseViewport.height,
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 /**

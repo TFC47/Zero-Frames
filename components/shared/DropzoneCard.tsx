@@ -16,7 +16,7 @@ export interface DropzoneCardProps {
   formatBadges?: string[];
   compact?: boolean;
   disabled?: boolean;
-  accent?: "cyan" | "gold";
+  accent?: "cyan";
 }
 
 export function DropzoneCard({
@@ -30,10 +30,8 @@ export function DropzoneCard({
   formatBadges = [],
   compact = false,
   disabled = false,
-  accent = "cyan",
 }: DropzoneCardProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const isGold = accent === "gold";
 
   const allowedExts = React.useMemo(() => {
     const exts = new Set<string>();
@@ -153,12 +151,12 @@ export function DropzoneCard({
           )}
         </div>
         {errorMsg && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-black border border-amber-400/50 text-amber-300 text-xs">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#081216] border border-cyan-400/45 text-white text-xs">
             <span className="flex items-center gap-2">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 text-cyan-400" />
               {errorMsg}
             </span>
-            <button onClick={() => setErrorMsg(null)} className="hover:text-white">
+            <button onClick={() => setErrorMsg(null)} className="text-white/70 hover:text-white">
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -184,18 +182,14 @@ export function DropzoneCard({
           className={`w-16 h-16 rounded-2xl mb-4 flex items-center justify-center border transition-transform duration-200 group-hover:scale-105 ${
             isDragActive
               ? "bg-cyan-400/15 border-cyan-400"
-              : isGold
-                ? "bg-black border-amber-400/40 group-hover:border-cyan-400"
-                : "bg-black border-white/15 group-hover:border-cyan-400/60"
+              : "bg-black border-white/15 group-hover:border-cyan-400/60"
           }`}
         >
           <UploadCloud
             className={`w-8 h-8 transition-colors ${
               isDragActive
                 ? "text-cyan-300"
-                : isGold
-                  ? "text-amber-300 group-hover:text-cyan-300"
-                  : "text-cyan-400 group-hover:text-cyan-300"
+                : "text-cyan-400 group-hover:text-cyan-300"
             }`}
           />
         </div>
@@ -206,13 +200,7 @@ export function DropzoneCard({
         <p className="text-sm text-white/60 max-w-lg mb-4">{subtitle}</p>
 
         <div className="mb-5">
-          <span
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-transform group-hover:scale-[1.03] ${
-              isGold
-                ? "bg-amber-400/15 border-amber-400/45 text-amber-300"
-                : "bg-cyan-400/15 border-cyan-400/45 text-cyan-300"
-            }`}
-          >
+          <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border transition-transform group-hover:scale-[1.03] bg-cyan-400/15 border-cyan-400/45 text-cyan-300">
             <UploadCloud className="w-4 h-4" />
             <span className="sm:hidden">Tap to Choose Files</span>
             <span className="hidden sm:inline">Click or Drop Files Here</span>
@@ -243,14 +231,14 @@ export function DropzoneCard({
       </div>
 
       {errorMsg && (
-        <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-black border border-amber-400/50 text-amber-300 text-xs">
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-[#081216] border border-cyan-400/45 text-white text-xs">
           <span className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+            <AlertCircle className="w-4 h-4 shrink-0 text-cyan-400" />
             {errorMsg}
           </span>
           <button
             onClick={() => setErrorMsg(null)}
-            className="p-1 rounded hover:bg-white/10 text-amber-300 hover:text-white"
+            className="p-1 rounded hover:bg-white/10 text-white/75 hover:text-white"
           >
             <X className="w-3.5 h-3.5" />
           </button>

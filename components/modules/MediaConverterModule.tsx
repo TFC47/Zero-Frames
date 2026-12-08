@@ -124,15 +124,27 @@ export function MediaConverterModule() {
   const handleSelectFormat = (fmt: MediaFormat) => {
     setTargetFormat(fmt);
     setItems((prev) =>
-      prev.map((it) =>
-        it.status === "processing"
-          ? it
-          : {
-              ...it,
-              targetFormat: fmt.toUpperCase(),
-              status: it.status === "completed" ? "queued" : it.status,
-            }
-      )
+      prev.map((it) => {
+        if (it.status === "processing") return it;
+        if (it.status === "completed") {
+          if (it.outputUrl) revokeUrl(it.outputUrl);
+          return {
+            ...it,
+            targetFormat: fmt.toUpperCase(),
+            status: "queued",
+            progress: 0,
+            outputBlob: undefined,
+            outputUrl: undefined,
+            outputSize: undefined,
+            outputFilename: undefined,
+            statusText: undefined,
+          };
+        }
+        return {
+          ...it,
+          targetFormat: fmt.toUpperCase(),
+        };
+      })
     );
   };
 
@@ -402,9 +414,9 @@ export function MediaConverterModule() {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Configuration Sidebar */}
-        <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-5">
+        <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white flex items-center gap-2">
               <Sliders className="w-4 h-4 text-cyan-400" />
@@ -416,7 +428,7 @@ export function MediaConverterModule() {
                 title="Uses local Native FFmpeg when available, falls back to WASM"
                 className={`px-2 py-0.5 rounded transition-colors ${
                   engineMode === "hybrid"
-                    ? "bg-amber-400/15 text-amber-300 border border-amber-400/35"
+                    ? "bg-cyan-400 text-black font-semibold"
                     : "text-white/50 hover:text-white"
                 }`}
               >
@@ -595,7 +607,7 @@ export function MediaConverterModule() {
                   >
                     <option value="96k">96 kbps (Voice)</option>
                     <option value="128k">128 kbps (Standard)</option>
-                    <option value="192k">192 kbps (Studio)</option>
+                    <option value="192k">192 kbps (High Fidelity)</option>
                     <option value="256k">256 kbps (High)</option>
                     <option value="320k">320 kbps (Max)</option>
                   </select>
@@ -611,7 +623,7 @@ export function MediaConverterModule() {
                     className="w-full bg-black border border-white/15 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
                   >
                     <option value={0}>Original Hz</option>
-                    <option value={48000}>48,000 Hz (Pro Video)</option>
+                    <option value={48000}>48,000 Hz (Broadcast)</option>
                     <option value={44100}>44,100 Hz (CD Audio)</option>
                     <option value={32000}>32,000 Hz</option>
                     <option value={22050}>22,050 Hz</option>
@@ -683,7 +695,7 @@ export function MediaConverterModule() {
         </div>
 
         {/* Right Dropzone & Queue */}
-        <div className="lg:col-span-7 xl:col-span-8 space-y-4">
+        <div className="lg:col-span-8 space-y-4">
           <DropzoneCard
             onFilesAccepted={handleFilesAccepted}
             accept={ACCEPTED_MEDIA_TYPES}
@@ -722,7 +734,7 @@ export function MediaConverterModule() {
                   <button
                     onClick={handleDownloadZip}
                     disabled={isZipping}
-                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-400 text-black hover:bg-amber-300 transition-colors flex items-center gap-1.5 shadow-[0_0_16px_rgba(251,191,36,0.2)]"
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-black hover:bg-cyan-300 transition-colors flex items-center gap-1.5"
                   >
                     {isZipping ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -762,7 +774,7 @@ export function MediaConverterModule() {
         </div>
       </div>
 
-      {/* Built-In Studio Media Playback Modal */}
+      {/* Media Playback Preview Modal */}
       {previewItem && previewItem.outputUrl && (
         <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-4">
           <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl animate-zf-scale-in">

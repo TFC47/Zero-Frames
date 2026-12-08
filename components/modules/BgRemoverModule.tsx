@@ -17,7 +17,6 @@ import {
   Sliders,
   ZoomIn,
   ZoomOut,
-  Crown,
 } from "lucide-react";
 import {
   applyBrushSegmentToAlpha,
@@ -37,14 +36,14 @@ type AiModelChoice = "isnet_fp16" | "isnet" | "isnet_quint8";
 type ViewMode = "brush" | "split" | "matte";
 type BgMode = "transparent" | "color" | "blur" | "image";
 
-const STUDIO_SWATCHES = [
+const BACKDROP_SWATCHES = [
   "#ffffff",
   "#000000",
   "#22d3ee",
   "#0891b2",
   "#e5e7eb",
   "#18181b",
-  "#fbbf24",
+  "#52525b",
 ];
 
 export interface BgRemoverModuleProps {
@@ -585,7 +584,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
         <div className="space-y-4">
           <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <Sparkles className="w-5 h-5 text-amber-400" />
+              <Sparkles className="w-5 h-5 text-cyan-400" />
               <div>
                 <h2 className="text-sm font-semibold text-white">
                   AI Segmentation Model Precision
@@ -599,9 +598,9 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-1 rounded-xl bg-black border border-white/15 p-1 text-xs font-mono w-full sm:w-auto">
               {(
                 [
-                  { id: "isnet", label: "ISNet FP32 (Ultra)", isGold: true },
-                  { id: "isnet_fp16", label: "ISNet FP16 (Default)", isGold: false },
-                  { id: "isnet_quint8", label: "ISNet INT8 (Fast)", isGold: false },
+                  { id: "isnet", label: "ISNet FP32 (Ultra)" },
+                  { id: "isnet_fp16", label: "ISNet FP16 (Default)" },
+                  { id: "isnet_quint8", label: "ISNet INT8 (Fast)" },
                 ] as const
               ).map((m) => {
                 const active = modelChoice === m.id;
@@ -609,17 +608,12 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
                   <button
                     key={m.id}
                     onClick={() => setModelChoice(m.id)}
-                    className={`px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 ${
+                    className={`px-3 py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
                       active
-                        ? m.isGold
-                          ? "bg-amber-400 text-black font-semibold"
-                          : "bg-cyan-400 text-black font-semibold"
-                        : m.isGold
-                          ? "text-amber-300/80 hover:text-amber-300"
-                          : "text-white/60 hover:text-white"
+                        ? "bg-cyan-400 text-black font-semibold"
+                        : "text-white/60 hover:text-white"
                     }`}
                   >
-                    {m.isGold && <Crown className="w-3 h-3" />}
                     {m.label}
                   </button>
                 );
@@ -630,7 +624,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
           <DropzoneCard
             onFilesAccepted={handleFileAccepted}
             multiple={false}
-            accent="gold"
+            accent="cyan"
             accept={{
               "image/png": [".png"],
               "image/jpeg": [".jpg", ".jpeg"],
@@ -644,9 +638,9 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
-          {/* Left Studio Refine, Brush & Background Sidebar */}
-          <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-5">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left Refine, Brush & Background Sidebar */}
+          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-5">
             {/* 1. Touch-Up Brush Controls */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -851,7 +845,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               {bgMode === "color" && (
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {STUDIO_SWATCHES.map((sw) => (
+                    {BACKDROP_SWATCHES.map((sw) => (
                       <button
                         key={sw}
                         onClick={() => setBgColor(sw)}
@@ -939,7 +933,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               </button>
 
               {lastExportSize !== null && (
-                <p className="text-center text-xs font-mono text-amber-300">
+                <p className="text-center text-xs font-mono text-cyan-300">
                   Exported {imgWidth} × {imgHeight}px •{" "}
                   {formatBytes(lastExportSize)}
                 </p>
@@ -947,8 +941,8 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
             </div>
           </div>
 
-          {/* Right Interactive Studio Canvas & Before/After Split Comparison */}
-          <div className="lg:col-span-7 xl:col-span-8 space-y-4">
+          {/* Right Interactive Canvas & Before/After Split Comparison */}
+          <div className="lg:col-span-8 space-y-4">
             {/* Top Canvas Bar */}
             <div className="bg-[#060606] border border-white/10 rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1">
@@ -1022,7 +1016,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
             </div>
 
             {errorMsg && (
-              <div className="bg-black border border-amber-400/50 rounded-xl p-4 text-xs text-amber-300 flex items-center justify-between gap-3">
+              <div className="bg-[#081216] border border-cyan-400/45 rounded-xl p-4 text-xs text-white flex items-center justify-between gap-3">
                 <span>{errorMsg}</span>
                 {sourceFile && (
                   <button

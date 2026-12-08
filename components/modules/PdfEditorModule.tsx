@@ -43,6 +43,7 @@ import {
   type RasterizedPageInput,
 } from "@/lib/pdf/pdfEngine";
 import {
+  disposePdfDocumentProxy,
   loadPdfDocumentProxy,
   normalizeImageFileForPdf,
   renderPdfPageToBlob,
@@ -104,7 +105,7 @@ export function PdfEditorModule() {
   const [fontBold, setFontBold] = useState<boolean>(false);
   const [drawColor, setDrawColor] = useState<string>("#06b6d4");
   const [strokeWidth, setStrokeWidth] = useState<number>(3);
-  const [highlightColor, setHighlightColor] = useState<string>("#facc15");
+  const [highlightColor, setHighlightColor] = useState<string>("#22d3ee");
   const [showSignatureModal, setShowSignatureModal] = useState<boolean>(false);
 
   // Interactive pointer state on page overlay
@@ -152,6 +153,17 @@ export function PdfEditorModule() {
     (acc, d) => acc + d.bytes.byteLength,
     0
   );
+
+  // Destroy pdf.js workers when the component unmounts
+  useEffect(() => {
+    const docsMap = sourceDocsRef.current;
+    return () => {
+      docsMap.forEach((doc) => {
+        disposePdfDocumentProxy(doc.proxy).catch(() => undefined);
+      });
+      docsMap.clear();
+    };
+  }, []);
 
   // Load & append one or more PDF files
   const handlePdfFilesAccepted = useCallback(
@@ -299,8 +311,10 @@ export function PdfEditorModule() {
     if (target && thumbUrls[target.id]) {
       revokeUrl(thumbUrls[target.id]);
     }
+    const nextCount = pages.length - 1;
     setPages((prev) => prev.filter((_, i) => i !== idx));
-    setSelectedPageIdx((cur) => Math.max(0, Math.min(pages.length - 2, cur)));
+    setSelectedPageIdx((cur) => Math.max(0, Math.min(nextCount - 1, cur)));
+    setRangeInput(`1-${Math.max(1, nextCount)}`);
   };
 
   const addAnnotationToCurrentPage = useCallback(
@@ -590,23 +604,27 @@ export function PdfEditorModule() {
       if (flattenRedactions && redactedIndices.length > 0) {
         setBusyLabel("Burning in redacted pages while keeping others vector...");
         const tempProxy = await loadPdfDocumentProxy(outBytes);
-        const replacements = new Map<number, RasterizedPageInput>();
-        for (const pageIndex of redactedIndices) {
-          const r = await renderPdfPageToBlob(tempProxy, pageIndex, {
-            scale: 2.0,
-            mimeType: "image/jpeg",
-            quality: 0.9,
-          });
-          replacements.set(pageIndex, {
-            jpegBytes: new Uint8Array(await r.blob.arrayBuffer()),
-            widthPt: r.widthPt,
-            heightPt: r.heightPt,
-          });
+        try {
+          const replacements = new Map<number, RasterizedPageInput>();
+          for (const pageIndex of redactedIndices) {
+            const r = await renderPdfPageToBlob(tempProxy, pageIndex, {
+              scale: 2.0,
+              mimeType: "image/jpeg",
+              quality: 0.9,
+            });
+            replacements.set(pageIndex, {
+              jpegBytes: new Uint8Array(await r.blob.arrayBuffer()),
+              widthPt: r.widthPt,
+              heightPt: r.heightPt,
+            });
+          }
+          outBytes = await replacePagesWithRasterizedBitmaps(
+            outBytes,
+            replacements
+          );
+        } finally {
+          await disposePdfDocumentProxy(tempProxy);
         }
-        outBytes = await replacePagesWithRasterizedBitmaps(
-          outBytes,
-          replacements
-        );
       }
 
       const blob = new Blob([new Uint8Array(outBytes)], {
@@ -691,22 +709,26 @@ export function PdfEditorModule() {
       } else {
         const baseBytes = await buildEditedPdf(getSourceBytesMap(), pages);
         const proxy = await loadPdfDocumentProxy(baseBytes);
-        const scale = compressLevel === "medium" ? 1.35 : 0.95;
-        const quality = compressLevel === "medium" ? 0.72 : 0.5;
-        const rasterPages = [];
-        for (let i = 0; i < proxy.numPages; i++) {
-          const r = await renderPdfPageToBlob(proxy, i, {
-            scale,
-            mimeType: "image/jpeg",
-            quality,
-          });
-          rasterPages.push({
-            jpegBytes: new Uint8Array(await r.blob.arrayBuffer()),
-            widthPt: r.widthPt,
-            heightPt: r.heightPt,
-          });
+        try {
+          const scale = compressLevel === "medium" ? 1.35 : 0.95;
+          const quality = compressLevel === "medium" ? 0.72 : 0.5;
+          const rasterPages = [];
+          for (let i = 0; i < proxy.numPages; i++) {
+            const r = await renderPdfPageToBlob(proxy, i, {
+              scale,
+              mimeType: "image/jpeg",
+              quality,
+            });
+            rasterPages.push({
+              jpegBytes: new Uint8Array(await r.blob.arrayBuffer()),
+              widthPt: r.widthPt,
+              heightPt: r.heightPt,
+            });
+          }
+          compressedBytes = await buildRasterizedPdf(rasterPages);
+        } finally {
+          await disposePdfDocumentProxy(proxy);
         }
-        compressedBytes = await buildRasterizedPdf(rasterPages);
       }
 
       const blob = new Blob([new Uint8Array(compressedBytes)], {
@@ -736,36 +758,42 @@ export function PdfEditorModule() {
     try {
       const editedBytes = await buildEditedPdf(getSourceBytesMap(), pages);
       const proxy = await loadPdfDocumentProxy(editedBytes);
+      let renderedCount = 0;
       const mime = pdfToImgFormat === "png" ? "image/png" : "image/jpeg";
       const ext = pdfToImgFormat === "png" ? "png" : "jpg";
 
-      if (proxy.numPages === 1) {
-        const single = await renderPdfPageToBlob(proxy, 0, {
-          scale: pdfToImgScale,
-          mimeType: mime,
-          quality: 0.92,
-        });
-        triggerDownload(single.blob, `page_001.${ext}`);
-      } else {
-        const entries = [];
-        for (let i = 0; i < proxy.numPages; i++) {
-          const r = await renderPdfPageToBlob(proxy, i, {
+      try {
+        renderedCount = proxy.numPages;
+        if (proxy.numPages === 1) {
+          const single = await renderPdfPageToBlob(proxy, 0, {
             scale: pdfToImgScale,
             mimeType: mime,
             quality: 0.92,
           });
-          entries.push({
-            filename: `page_${String(i + 1).padStart(3, "0")}.${ext}`,
-            data: r.blob,
-          });
+          triggerDownload(single.blob, `page_001.${ext}`);
+        } else {
+          const entries = [];
+          for (let i = 0; i < proxy.numPages; i++) {
+            const r = await renderPdfPageToBlob(proxy, i, {
+              scale: pdfToImgScale,
+              mimeType: mime,
+              quality: 0.92,
+            });
+            entries.push({
+              filename: `page_${String(i + 1).padStart(3, "0")}.${ext}`,
+              data: r.blob,
+            });
+          }
+          const zip = await createBatchZip(entries);
+          triggerDownload(zip, `zeroframes_pdf_images_${ext}.zip`);
         }
-        const zip = await createBatchZip(entries);
-        triggerDownload(zip, `zeroframes_pdf_images_${ext}.zip`);
+      } finally {
+        await disposePdfDocumentProxy(proxy);
       }
 
       setStatusBanner({
         tone: "success",
-        text: `Exported ${proxy.numPages} high-DPI ${ext.toUpperCase()} image(s).`,
+        text: `Exported ${renderedCount} high-DPI ${ext.toUpperCase()} image(s).`,
       });
     } catch (err) {
       setStatusBanner({
@@ -853,7 +881,7 @@ export function PdfEditorModule() {
             className={`px-3 py-1.5 rounded-lg text-xs font-mono border ${
               statusBanner.tone === "success"
                 ? "bg-cyan-400/15 border-cyan-400/40 text-cyan-300"
-                : "bg-amber-400/15 border-amber-400/40 text-amber-300"
+                : "bg-[#081216] border-cyan-400/45 text-white"
             }`}
           >
             {statusBanner.text}
@@ -863,8 +891,8 @@ export function PdfEditorModule() {
 
       {/* MODE 2: Images -> PDF Builder */}
       {workspaceMode === "images-to-pdf" ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 xl:gap-6 items-start">
-          <div className="lg:col-span-5 xl:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
             <h2 className="text-sm font-semibold uppercase tracking-wider text-white">
               Document Layout
             </h2>
@@ -944,7 +972,7 @@ export function PdfEditorModule() {
             </button>
           </div>
 
-          <div className="lg:col-span-7 xl:col-span-8 space-y-4">
+          <div className="lg:col-span-8 space-y-4">
             <DropzoneCard
               onFilesAccepted={(files) => {
                 const next = files.map((f) => ({
@@ -1049,7 +1077,7 @@ export function PdfEditorModule() {
           ]}
         />
       ) : (
-        /* Active Full PDF Studio Workspace */
+        /* Active PDF Editor Workspace */
         <div className="space-y-4">
           {/* Top Annotation & Page Action Toolbar */}
           <div className="bg-[#060606] border border-white/10 rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1093,12 +1121,12 @@ export function PdfEditorModule() {
                 />
               </label>
 
-              {/* Special Gold Accent: Digital Signature Seal */}
+              {/* Digital Signature Stamp */}
               <button
                 onClick={() => setShowSignatureModal(true)}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400/10 border border-amber-400/40 text-amber-300 hover:bg-amber-400/20 flex items-center gap-1.5"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-black hover:bg-cyan-300 flex items-center gap-1.5 transition-colors"
               >
-                <FileSignature className="w-3.5 h-3.5 text-amber-400" />
+                <FileSignature className="w-3.5 h-3.5 text-black" />
                 Sign
               </button>
 
@@ -1152,6 +1180,9 @@ export function PdfEditorModule() {
 
               <button
                 onClick={() => {
+                  sourceDocsRef.current.forEach((doc) => {
+                    disposePdfDocumentProxy(doc.proxy).catch(() => undefined);
+                  });
                   sourceDocsRef.current.clear();
                   revokeAll();
                   setPages([]);
@@ -1301,7 +1332,7 @@ export function PdfEditorModule() {
               {tool === "highlight" && (
                 <div className="flex items-center gap-2">
                   <span className="text-white/65">Highlighter Swatch:</span>
-                  {["#facc15", "#22d3ee", "#ffffff", "#fbbf24"].map((sw) => (
+                  {["#22d3ee", "#67e8f9", "#a5f3fc", "#e2e8f0"].map((sw) => (
                     <button
                       key={sw}
                       onClick={() => setHighlightColor(sw)}
@@ -1352,7 +1383,7 @@ export function PdfEditorModule() {
             </div>
           )}
 
-          {/* 3-Column Studio Layout (Horizontal page strip on mobile/laptop, 3-col on xl) */}
+          {/* 3-Column Editor Layout (Horizontal page strip on mobile/laptop, 3-col on xl) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left Thumbnail Sidebar */}
             <div className="lg:col-span-12 xl:col-span-3 bg-[#060606] border border-white/10 rounded-2xl p-3 xl:max-h-[72vh] xl:overflow-y-auto space-y-2.5">
@@ -1450,7 +1481,7 @@ export function PdfEditorModule() {
                     <div className="mt-1.5 flex items-center justify-between text-xs text-white/45 truncate">
                       <span className="truncate">{p.sourceDocName}</span>
                       {p.annotations.length > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/35 font-mono">
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-400/15 text-cyan-300 border border-cyan-400/35 font-mono">
                           {p.annotations.length} edit
                           {p.annotations.length > 1 ? "s" : ""}
                         </span>
@@ -1547,7 +1578,7 @@ export function PdfEditorModule() {
                             isSel ? "ring-2 ring-cyan-400" : ""
                           } ${
                             ann.kind === "redact"
-                              ? "border border-amber-400/80"
+                              ? "border border-cyan-400/80"
                               : ""
                           }`}
                         />
@@ -1693,7 +1724,7 @@ export function PdfEditorModule() {
                   <button
                     onClick={handleSplitAllZip}
                     disabled={Boolean(busyLabel)}
-                    className="py-2 px-2 rounded-lg text-xs font-semibold bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 transition-colors"
+                    className="py-2 px-2 rounded-lg text-xs font-semibold bg-white text-black hover:bg-cyan-300 transition-colors"
                   >
                     Split All (.zip)
                   </button>

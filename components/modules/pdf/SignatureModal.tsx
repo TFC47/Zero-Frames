@@ -17,9 +17,9 @@ interface SignatureModalProps {
 
 const INK_COLORS = [
   { label: "Obsidian Ink", value: "#0a0a0a" },
-  { label: "Cyan Sign", value: "#0891b2" },
+  { label: "Cyan Ink", value: "#0891b2" },
   { label: "Executive Navy", value: "#1e3a8a" },
-  { label: "Gold Seal", value: "#b45309" },
+  { label: "Slate Ink", value: "#334155" },
 ];
 
 export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
@@ -174,7 +174,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
       <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in">
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
-            <FileSignature className="w-4 h-4 text-amber-400" />
+            <FileSignature className="w-4 h-4 text-cyan-400" />
             Add Digital Signature
           </h3>
           <button
@@ -266,7 +266,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
               <button
                 onClick={handleConfirmDraw}
                 disabled={!hasDrawn}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-400 text-black hover:bg-amber-300 disabled:opacity-35 flex items-center gap-1.5 shadow-[0_0_16px_rgba(251,191,36,0.2)]"
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center gap-1.5 shadow-[0_0_16px_rgba(34,211,238,0.2)]"
               >
                 <Check className="w-4 h-4" /> Place Signature
               </button>
@@ -311,7 +311,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
               <button
                 onClick={handleConfirmType}
                 disabled={!typedText.trim()}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-400 text-black hover:bg-amber-300 disabled:opacity-35 flex items-center gap-1.5 shadow-[0_0_16px_rgba(251,191,36,0.2)]"
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center gap-1.5 shadow-[0_0_16px_rgba(34,211,238,0.2)]"
               >
                 <Check className="w-4 h-4" /> Place Signature
               </button>
@@ -337,7 +337,9 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
               />
             </label>
             {uploadError && (
-              <p className="text-xs text-amber-300">{uploadError}</p>
+              <p className="text-xs text-white bg-[#081216] border border-cyan-400/45 rounded-lg p-2.5">
+                {uploadError}
+              </p>
             )}
           </div>
         )}

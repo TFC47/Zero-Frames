@@ -7,9 +7,10 @@ import { ImageConverterModule } from "@/components/modules/ImageConverterModule"
 import { MediaConverterModule } from "@/components/modules/MediaConverterModule";
 import { GifStudioModule } from "@/components/modules/GifStudioModule";
 import { PdfEditorModule } from "@/components/modules/PdfEditorModule";
+import { PdfToImageModule } from "@/components/modules/PdfToImageModule";
 import { BgRemoverModule } from "@/components/modules/BgRemoverModule";
 
-export default function ZeroFramesStudioPage() {
+export default function ZeroFramesToolkitPage() {
   const [activeTool, setActiveTool] = useState<StudioToolId>("image-converter");
 
   return (
@@ -25,6 +26,9 @@ export default function ZeroFramesStudioPage() {
       </div>
       <div className={activeTool === "pdf-editor" ? "block animate-zf-fade-up" : "hidden"}>
         <PdfEditorModule />
+      </div>
+      <div className={activeTool === "pdf-to-image" ? "block animate-zf-fade-up" : "hidden"}>
+        <PdfToImageModule />
       </div>
       <div className={activeTool === "bg-remover" ? "block animate-zf-fade-up" : "hidden"}>
         <BgRemoverModule isActive={activeTool === "bg-remover"} />

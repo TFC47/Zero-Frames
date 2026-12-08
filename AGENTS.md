@@ -14,7 +14,7 @@ This document defines the architecture, design tokens, invariants, and verificat
     - `app/api/gif/frames/route.ts` -> builds multi-frame animated GIFs from mixed-size image uploads via `assembleFramesToGifServer`.
   - **Client-Side Browser Engines:**
     - **FFmpeg WASM Fallback:** `lib/ffmpeg/wasmFfmpeg.ts` (`@ffmpeg/ffmpeg` + `/vendor/ffmpeg/ffmpeg-core.*`).
-    - **Complete PDF Editor:** `lib/pdf/pdfEngine.ts` (`pdf-lib`) + `lib/pdf/pdfClientRenderer.ts` (`pdfjs-dist` using `/vendor/pdf.worker.min.mjs`).
+    - **PDF Editor & PDF-to-Image Converter:** `lib/pdf/pdfEngine.ts` (`pdf-lib`) + `lib/pdf/pdfClientRenderer.ts` (`pdfjs-dist/legacy` using `/vendor/pdf.worker.min.mjs`). Always destroy `PDFDocumentProxy` instances (`proxy.destroy()`) on close, unmount, or temporary conversion completion.
     - **AI Background Remover:** `@imgly/background-removal` (WebGPU with automatic CPU WASM fallback) + `lib/bg-remover/alphaMatting.ts` (`O(N)` Guided Image Filter, edge shift, feathering, decontamination, soft brush).
 - **COOP / COEP Headers (`next.config.ts`):**
   - Uses `Cross-Origin-Embedder-Policy: credentialless` and `Cross-Origin-Opener-Policy: same-origin` so `SharedArrayBuffer` works for `@ffmpeg/ffmpeg` while ONNX/WASM assets still load cleanly. Do not tighten COEP to `require-corp` unless all cross-origin assets send CORP headers.
@@ -24,18 +24,12 @@ This document defines the architecture, design tokens, invariants, and verificat
 
 ## 2. Strict UI/UX Color Palette & Visual Rules
 
-All UI components in `app/` and `components/` **MUST** adhere strictly to the studio's four-role palette:
+All UI components in `app/` and `components/` **MUST** adhere strictly to the open-source three-color palette (**Black, Cyan, and White** — no gold/pro/premium tiers):
 
-1. **Black (Backgrounds & Surfaces):** `#000000` (`bg-black`), `#060606` (`bg-[#060606]`), `#080d0f` / `#091114` (active card surfaces), and `.bg-checkerboard` (`#050505` / `#141414`) for transparency previews.
+1. **Black (Backgrounds & Surfaces):** `#000000` (`bg-black`), `#060606` (`bg-[#060606]`), `#080d0f` / `#091114` (active card surfaces), `#081216` (notice banners), and `.bg-checkerboard` (`#050505` / `#141414`) for transparency previews.
 2. **Cyan (Primary Interactive Accent):** `cyan-400` / `cyan-300` / `cyan-500` for primary CTAs (`bg-cyan-400 text-black`), active tabs/nav states, format pills, progress bars, focus borders, dropzone hover states, and `ReactCrop` handles.
-3. **White (Typography, Hairlines & Secondary Surfaces):** `text-white`, `text-white/45..80`, `border-white/10..25`, `bg-white/5..10`.
-4. **Gold (Special Areas Only):** `amber-400` / `amber-300` is reserved **exclusively** for high-value prestige/pro areas:
-   - Studio PRO crown badge (`StudioShell.tsx`)
-   - `2-Pass HD` / `AI Pro` nav badges & `Turbo Native` toggle
-   - `ISNet FP32 (Ultra)` model option
-   - `Sign` / Digital Signature actions (`PdfEditorModule.tsx`, `SignatureModal.tsx`)
-   - Master batch `Export All (.zip)` / `Split All (.zip)` & completion highlights
-   - **Never** reintroduce `emerald`, `violet`, `fuchsia`, `purple`, `rose`, `pink`, `teal`, `orange`, `blue`, `indigo`, `green`, or `red` Tailwind classes into UI components.
+3. **White (Typography, Hairlines & Secondary Surfaces):** `text-white`, `text-white/45..80`, `border-white/10..25`, `bg-white/5..10`, and crisp white CTAs (`bg-white text-black hover:bg-cyan-300`) for `.zip` batch downloads and digital signatures.
+4. **Forbidden Colors & Branding:** **Never** use `amber`, `yellow`, `emerald`, `violet`, `fuchsia`, `purple`, `rose`, `pink`, `teal`, `orange`, `blue`, `indigo`, `green`, or `red` Tailwind classes in UI components, and never reintroduce `Pro`, `Studio`, or `Premium` labels into user-facing copy.
 
 ---
 

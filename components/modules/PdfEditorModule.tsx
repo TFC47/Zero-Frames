@@ -915,7 +915,12 @@ export function PdfEditorModule() {
         const srcDoc = sourceDocsRef.current.get(p.sourceDocId);
         if (!srcDoc) continue;
         const pageProxy = await srcDoc.proxy.getPage(p.sourcePageIndex + 1);
-        const viewport = pageProxy.getViewport({ scale: 1 });
+        const totalRotation =
+          (((pageProxy.rotate || 0) + (p.addedRotation || 0)) % 360 + 360) % 360;
+        const viewport = pageProxy.getViewport({
+          scale: 1,
+          rotation: totalRotation,
+        });
         const textContent = await pageProxy.getTextContent();
         const textItems: PdfTextItemLike[] = [];
         for (const item of textContent.items) {
@@ -933,7 +938,8 @@ export function PdfEditorModule() {
           textItems,
           viewport.width,
           viewport.height,
-          piiCategories
+          piiCategories,
+          viewport.transform
         );
         for (const box of boxes) {
           found.push({ pageIdx: idx, box, selected: true });

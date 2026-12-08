@@ -108,8 +108,25 @@ export function LaunchKitModule() {
       el.src = url;
     });
     sourceImgRef.current = imgEl;
-    setKitCards([]);
+    setKitCards((prev) => {
+      prev.forEach((c) => revokeUrl(c.previewUrl));
+      return [];
+    });
+    setStatusMsg(null);
     await rebuildMockup(imgEl);
+  };
+
+  const handleClearLaunchWorkspace = () => {
+    kitCards.forEach((c) => revokeUrl(c.previewUrl));
+    if (sourceUrl) revokeUrl(sourceUrl);
+    if (mockupPreviewUrl) revokeUrl(mockupPreviewUrl);
+    sourceImgRef.current = null;
+    setSourceFile(null);
+    setSourceUrl(null);
+    setMockupPreviewUrl(null);
+    setMockupBlob(null);
+    setKitCards([]);
+    setStatusMsg(null);
   };
 
   // Support Ctrl+V pasting screenshots directly into Mockup composer
@@ -151,12 +168,16 @@ export function LaunchKitModule() {
           output: { format: "image/png", quality: 1 },
         });
         const cutoutUrl = createUrl(cutoutBlob);
-        activeImg = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new window.Image();
-          el.onload = () => resolve(el);
-          el.onerror = () => reject(new Error("Cutout decode failed"));
-          el.src = cutoutUrl;
-        });
+        try {
+          activeImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new window.Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error("Cutout decode failed"));
+            el.src = cutoutUrl;
+          });
+        } finally {
+          revokeUrl(cutoutUrl);
+        }
       }
 
       const base = getBaseFilename(sourceFile.name);
@@ -177,6 +198,7 @@ export function LaunchKitModule() {
         });
       }
 
+      kitCards.forEach((c) => revokeUrl(c.previewUrl));
       setKitCards(nextCards);
       setStatusMsg(`Generated ${nextCards.length} ready-to-publish assets.`);
     } catch (err) {
@@ -300,6 +322,17 @@ export function LaunchKitModule() {
                 </>
               )}
             </button>
+
+            {(sourceFile || kitCards.length > 0) && (
+              <button
+                type="button"
+                onClick={handleClearLaunchWorkspace}
+                className="w-full py-2.5 px-4 rounded-xl text-xs font-medium bg-white/5 border border-white/15 text-white/75 hover:text-white flex items-center justify-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear Source &amp; Generated Assets
+              </button>
+            )}
 
             {statusMsg && (
               <p className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 rounded-xl p-2.5">

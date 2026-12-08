@@ -135,17 +135,33 @@ export function detectPiiInText(
   return matches.sort((a, b) => a.start - b.start);
 }
 
+function applyPdfViewportTransform(
+  matrix: readonly number[],
+  x: number,
+  y: number
+): [number, number] {
+  const [a, b, c, d, e, f] = matrix;
+  return [a * x + c * y + e, b * x + d * y + f];
+}
+
 /**
  * Maps PII tokens inside PDF.js `TextItem[]` onto normalized `[0..1]` top-left
  * redaction bounding rectangles compatible with `PdfEditorModule`.
+ * When `viewportTransform` (a 6-element PDF.js `viewport.transform` matrix) is
+ * supplied, rotated pages and non-zero CropBox/MediaBox origins map accurately.
  */
 export function scanPdfTextItemsForPii(
   items: PdfTextItemLike[],
   pageWidthPt: number,
   pageHeightPt: number,
-  enabledCategories?: Set<PiiCategory>
+  enabledCategories?: Set<PiiCategory>,
+  viewportTransform?: readonly number[]
 ): PdfPiiRedactionBox[] {
   if (pageWidthPt <= 0 || pageHeightPt <= 0) return [];
+  const vpMatrix =
+    viewportTransform && viewportTransform.length >= 6
+      ? viewportTransform
+      : [1, 0, 0, -1, 0, pageHeightPt];
   const boxes: PdfPiiRedactionBox[] = [];
   let boxSeq = 0;
 
@@ -156,26 +172,58 @@ export function scanPdfTextItemsForPii(
     const hits = detectPiiInText(str, enabledCategories);
     if (hits.length === 0) continue;
 
+    const ta = Number(item.transform?.[0] ?? 12);
+    const tb = Number(item.transform?.[1] ?? 0);
+    const tc = Number(item.transform?.[2] ?? 0);
+    const td = Number(item.transform?.[3] ?? 12);
     const tx = Number(item.transform?.[4] ?? 0);
     const ty = Number(item.transform?.[5] ?? 0);
+
+    const baselineMag = Math.hypot(ta, tb);
+    const ux = baselineMag > 1e-6 ? ta / baselineMag : 1;
+    const uy = baselineMag > 1e-6 ? tb / baselineMag : 0;
+
+    const ascMag = Math.hypot(tc, td);
+    const ax = ascMag > 1e-6 ? tc / ascMag : -uy;
+    const ay = ascMag > 1e-6 ? td / ascMag : ux;
+
     const estHeight =
-      Math.abs(Number(item.height || item.transform?.[3] || item.transform?.[0] || 12)) ||
-      12;
+      Math.abs(Number(item.height || ascMag || baselineMag || 12)) || 12;
     const itemWidth = Math.max(8, Number(item.width || str.length * estHeight * 0.55));
     const len = Math.max(1, str.length);
 
     for (const hit of hits) {
       const startFrac = hit.start / len;
-      const spanFrac = Math.max(0.05, (hit.end - hit.start) / len);
+      const endFrac = Math.min(1, hit.end / len);
 
-      const xPt = tx + itemWidth * startFrac - 1.5;
-      const wPt = Math.max(12, itemWidth * spanFrac + 3);
-      const hPt = Math.max(10, estHeight * 1.25);
-      // PDF Y axis is bottom-up; convert to normalized top-left coords
-      const yTopPt = pageHeightPt - (ty + estHeight * 0.92);
+      const d0 = itemWidth * startFrac - 1.5;
+      const d1 = Math.max(d0 + 12, itemWidth * endFrac + 1.5);
+      const a0 = -estHeight * 0.25;
+      const a1 = estHeight * 0.92;
 
-      const nx = Math.max(0, Math.min(0.98, xPt / pageWidthPt));
-      const ny = Math.max(0, Math.min(0.98, yTopPt / pageHeightPt));
+      const corners: Array<[number, number]> = [
+        applyPdfViewportTransform(vpMatrix, tx + ux * d0 + ax * a0, ty + uy * d0 + ay * a0),
+        applyPdfViewportTransform(vpMatrix, tx + ux * d1 + ax * a0, ty + uy * d1 + ay * a0),
+        applyPdfViewportTransform(vpMatrix, tx + ux * d0 + ax * a1, ty + uy * d0 + ay * a1),
+        applyPdfViewportTransform(vpMatrix, tx + ux * d1 + ax * a1, ty + uy * d1 + ay * a1),
+      ];
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const [vx, vy] of corners) {
+        if (vx < minX) minX = vx;
+        if (vx > maxX) maxX = vx;
+        if (vy < minY) minY = vy;
+        if (vy > maxY) maxY = vy;
+      }
+
+      const wPt = Math.max(12, maxX - minX);
+      const hPt = Math.max(10, maxY - minY);
+
+      const nx = Math.max(0, Math.min(0.98, minX / pageWidthPt));
+      const ny = Math.max(0, Math.min(0.98, minY / pageHeightPt));
       const nw = Math.min(1 - nx, Math.max(0.02, wPt / pageWidthPt));
       const nh = Math.min(1 - ny, Math.max(0.015, hPt / pageHeightPt));
 

@@ -332,6 +332,12 @@ export function PipelineModule() {
         </button>
       </div>
 
+      {errorMsg && (
+        <div className="bg-[#081216] border border-cyan-400/45 rounded-xl p-3 text-xs text-white">
+          {errorMsg}
+        </div>
+      )}
+
       {pipelineTab === "preflight" ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-4 bg-[#060606] border border-white/10 rounded-2xl p-5 space-y-4">
@@ -709,6 +715,87 @@ export function PipelineModule() {
                     />
                   </div>
                 )}
+
+                {step.type === "image-upscale" && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-white/55">Scale Factor:</span>
+                    <select
+                      value={step.factor}
+                      onChange={(e) => {
+                        const factor = Number(e.target.value) === 4 ? 4 : 2;
+                        setSteps((prev) =>
+                          prev.map((s) =>
+                            s.id === step.id ? { ...step, factor } : s
+                          )
+                        );
+                      }}
+                      className="bg-[#060606] border border-white/20 rounded px-2 py-0.5 font-mono text-white"
+                    >
+                      <option value={2}>2× Super-Res</option>
+                      <option value={4}>4× Super-Res</option>
+                    </select>
+                  </div>
+                )}
+
+                {step.type === "pdf-to-images" && (
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={step.format}
+                      onChange={(e) => {
+                        const format = e.target.value as "png" | "jpeg" | "webp";
+                        setSteps((prev) =>
+                          prev.map((s) =>
+                            s.id === step.id ? { ...step, format } : s
+                          )
+                        );
+                      }}
+                      className="bg-[#060606] border border-white/20 rounded px-2 py-0.5 font-mono text-white"
+                    >
+                      <option value="png">PNG</option>
+                      <option value="jpeg">JPEG</option>
+                      <option value="webp">WEBP</option>
+                    </select>
+                    <span className="text-white/55">Render Scale:</span>
+                    <select
+                      value={step.scale}
+                      onChange={(e) => {
+                        const scale = Number(e.target.value);
+                        setSteps((prev) =>
+                          prev.map((s) =>
+                            s.id === step.id ? { ...step, scale } : s
+                          )
+                        );
+                      }}
+                      className="bg-[#060606] border border-white/20 rounded px-2 py-0.5 font-mono text-white"
+                    >
+                      <option value={1.5}>1.5× (108 DPI)</option>
+                      <option value={2}>2× (144 DPI)</option>
+                      <option value={3}>3× (216 DPI)</option>
+                    </select>
+                  </div>
+                )}
+
+                {step.type === "images-to-pdf" && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-white/55">Page Geometry:</span>
+                    <select
+                      value={step.pageSize}
+                      onChange={(e) => {
+                        const pageSize = e.target.value as "fit" | "a4" | "letter";
+                        setSteps((prev) =>
+                          prev.map((s) =>
+                            s.id === step.id ? { ...step, pageSize } : s
+                          )
+                        );
+                      }}
+                      className="bg-[#060606] border border-white/20 rounded px-2 py-0.5 font-mono text-white"
+                    >
+                      <option value="fit">Fit Image</option>
+                      <option value="a4">A4 Portrait</option>
+                      <option value="letter">US Letter</option>
+                    </select>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -821,12 +908,6 @@ export function PipelineModule() {
                 style={{ width: `${progressPct}%` }}
               />
             </div>
-          </div>
-        )}
-
-        {errorMsg && (
-          <div className="bg-[#081216] border border-cyan-400/45 rounded-xl p-3 text-xs text-white">
-            {errorMsg}
           </div>
         )}
 

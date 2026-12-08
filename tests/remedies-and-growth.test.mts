@@ -19,9 +19,16 @@ import {
   scanPdfTextItemsForPii,
 } from "@/lib/pdf/piiDetector";
 import {
+  assertPipelineStepInput,
+} from "@/lib/pipeline/pipelineEngine";
+import {
   decodeRecipeShareToken,
   encodeRecipeShareToken,
 } from "@/lib/pipeline/recipeShareCodec";
+import {
+  ensureSvgExplicitDimensions,
+  optimizeSvgMarkup,
+} from "@/lib/svg/svgOptimizer";
 import { TOOL_LANDING_CATALOG } from "@/lib/seo/toolLandingCatalog";
 
 test("decodeTiffToRgba round-trips uncompressed RGBA TIFF produced by encodeRgbaToTiff (Remedy #3)", async () => {
@@ -256,4 +263,108 @@ test("TOOL_LANDING_CATALOG defines unique valid SEO routes (Feature #1)", () => 
     assert.ok(entry.h1.length > 10);
     assert.ok(entry.faqs.length >= 1);
   }
+});
+
+test("scanPdfTextItemsForPii accurately maps rotated viewport transforms", () => {
+  // Simulate a 612x792 page rotated 90deg clockwise (viewport size 792x612):
+  // PDF.js viewport transform for 90deg CW: [0, 1, 1, 0, 0, 0]
+  const boxes = scanPdfTextItemsForPii(
+    [
+      {
+        str: "Contact: privacy@nxtapex.dev",
+        transform: [12, 0, 0, 12, 50, 700],
+        width: 240,
+        height: 12,
+      },
+    ],
+    792,
+    612,
+    undefined,
+    [0, 1, 1, 0, 0, 0]
+  );
+  assert.equal(boxes.length, 1);
+  // x mapped from y (~700 / 792 = 0.88), y mapped from x (> 50 / 612)
+  assert.ok(boxes[0].nx > 0.8);
+  assert.ok(boxes[0].ny > 0.08 && boxes[0].ny < 0.55);
+});
+
+test("ensureSvgExplicitDimensions injects aspect-preserved pixel dimensions and supports single quotes", () => {
+  const opt = optimizeSvgMarkup("<svg viewBox='0 0 128 64' width='128' height='64'><rect width='128' height='64'/></svg>", {
+    removeDimensions: true,
+  });
+  assert.equal(opt.hasViewBox, true);
+  assert.equal(/<svg\b[^>]*\bwidth=/.test(opt.optimizedSvg), false);
+  assert.equal(/<rect\b[^>]*\bwidth='128'/.test(opt.optimizedSvg), true);
+
+  const sized = ensureSvgExplicitDimensions(opt.optimizedSvg, 512);
+  assert.match(sized, /<svg\b[^>]*width="512"/);
+  assert.match(sized, /<svg\b[^>]*height="256"/);
+});
+
+test("decodeTiffToRgba supports 16-bit samples and rejects CMYK cleanly", async () => {
+  // Build minimal valid 16-bit LE uncompressed RGB 1x1 TIFF: [0xAB00, 0x3400, 0xFF00] -> RGB [0xAB, 0x34, 0xFF]
+  const buf = new Uint8Array(128);
+  const view = new DataView(buf.buffer);
+  buf[0] = 0x49;
+  buf[1] = 0x49;
+  view.setUint16(2, 42, true);
+  view.setUint32(4, 8, true); // IFD at 8
+  const entries = [
+    [256, 4, 1, 1], // Width = 1
+    [257, 4, 1, 1], // Height = 1
+    [258, 3, 1, 16], // BitsPerSample = 16
+    [259, 3, 1, 1], // Compression = 1
+    [262, 3, 1, 2], // Photometric = 2 (RGB)
+    [273, 4, 1, 110], // StripOffset = 110
+    [277, 3, 1, 3], // SamplesPerPixel = 3
+    [279, 4, 1, 6], // StripByteCounts = 6
+  ];
+  view.setUint16(8, entries.length, true);
+  entries.forEach(([tag, type, count, val], idx) => {
+    const off = 10 + idx * 12;
+    view.setUint16(off, tag, true);
+    view.setUint16(off + 2, type, true);
+    view.setUint32(off + 4, count, true);
+    view.setUint32(off + 8, val, true);
+  });
+  view.setUint16(110, 0xab12, true);
+  view.setUint16(112, 0x3456, true);
+  view.setUint16(114, 0xff00, true);
+
+  const decoded = await decodeTiffToRgba(buf);
+  assert.equal(decoded.width, 1);
+  assert.equal(decoded.height, 1);
+  assert.deepEqual(Array.from(decoded.rgba), [0xab, 0x34, 0xff, 255]);
+
+  // Patch Photometric to 5 (CMYK) -> expects clean rejection
+  const photoOff = 10 + 4 * 12 + 8;
+  view.setUint32(photoOff, 5, true);
+  await assert.rejects(() => decodeTiffToRgba(buf), /CMYK TIFF images are not supported/);
+});
+
+test("assertPipelineStepInput rejects mismatched file types cleanly", () => {
+  assert.throws(
+    () =>
+      assertPipelineStepInput(
+        { name: "photo.png", type: "image/png" },
+        { id: "s1", type: "pdf-to-images", format: "png", scale: 2 }
+      ),
+    /requires a \.pdf file/
+  );
+  assert.throws(
+    () =>
+      assertPipelineStepInput(
+        { name: "photo.png", type: "image/png" },
+        { id: "s2", type: "svg-optimize" }
+      ),
+    /requires a \.svg file/
+  );
+  assert.throws(
+    () =>
+      assertPipelineStepInput(
+        { name: "contract.pdf", type: "application/pdf" },
+        { id: "s3", type: "image-resize", widthPx: 1200 }
+      ),
+    /requires an image file/
+  );
 });

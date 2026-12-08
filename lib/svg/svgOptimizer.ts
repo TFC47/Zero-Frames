@@ -68,9 +68,9 @@ export function optimizeSvgMarkup(
     svg = svg.replace(/\s+version="1\.[01]"/g, "");
   }
 
-  if (opts.removeDimensions && /viewBox="/i.test(svg)) {
-    svg = svg.replace(/(<svg\b[^>]*?)\s+width="[^"]*"/i, "$1");
-    svg = svg.replace(/(<svg\b[^>]*?)\s+height="[^"]*"/i, "$1");
+  if (opts.removeDimensions && /viewBox=["']/i.test(svg)) {
+    svg = svg.replace(/(<svg\b[^>]*?)\s+width=(["'])[^"']*\2/i, "$1");
+    svg = svg.replace(/(<svg\b[^>]*?)\s+height=(["'])[^"']*\2/i, "$1");
   }
 
   // Round long floating-point decimals inside path `d="..."` and `points="..."`
@@ -107,6 +107,60 @@ export function optimizeSvgMarkup(
     optimizedBytes,
     savedBytes,
     savedPercent,
-    hasViewBox: /viewBox="/i.test(svg),
+    hasViewBox: /viewBox=["']/i.test(svg),
   };
+}
+
+/**
+ * Ensures the root `<svg>` carries explicit integer pixel `width` and `height`
+ * derived from `viewBox` (or existing dimensions) before `<img>` rasterization,
+ * avoiding 0x0 or distorted 300x150 browser defaults when dimensions are omitted.
+ */
+export function ensureSvgExplicitDimensions(
+  svgMarkup: string,
+  targetMaxPx = 512
+): string {
+  const trimmed = svgMarkup.trim();
+  const svgTagMatch = trimmed.match(/^[\s\S]*?(<svg\b([^>]*)>)/i);
+  if (!svgTagMatch) return trimmed;
+
+  const fullOpenTag = svgTagMatch[1];
+  const attrs = svgTagMatch[2] || "";
+
+  const viewBoxMatch = attrs.match(
+    /\bviewBox=(["'])\s*[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?[\s,]+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?[\s,]+(\d*\.?\d+(?:[eE][-+]?\d+)?)[\s,]+(\d*\.?\d+(?:[eE][-+]?\d+)?)\s*\1/i
+  );
+  const widthMatch = attrs.match(/\bwidth=(["'])\s*(\d*\.?\d+)\s*(?:px)?\s*\1/i);
+  const heightMatch = attrs.match(/\bheight=(["'])\s*(\d*\.?\d+)\s*(?:px)?\s*\1/i);
+
+  const srcW = viewBoxMatch
+    ? Number(viewBoxMatch[2])
+    : widthMatch
+      ? Number(widthMatch[2])
+      : 0;
+  const srcH = viewBoxMatch
+    ? Number(viewBoxMatch[3])
+    : heightMatch
+      ? Number(heightMatch[2])
+      : 0;
+
+  const aspect =
+    srcW > 0 && srcH > 0 && Number.isFinite(srcW / srcH) ? srcW / srcH : 1;
+  const outW =
+    aspect >= 1
+      ? targetMaxPx
+      : Math.max(1, Math.round(targetMaxPx * aspect));
+  const outH =
+    aspect >= 1
+      ? Math.max(1, Math.round(targetMaxPx / aspect))
+      : targetMaxPx;
+
+  const cleanedAttrs = attrs
+    .replace(/\s+\bwidth=(["'])[^"']*\1/gi, "")
+    .replace(/\s+\bheight=(["'])[^"']*\1/gi, "");
+
+  return trimmed.replace(
+    fullOpenTag,
+    `<svg${cleanedAttrs} width="${outW}" height="${outH}">`
+  );
 }

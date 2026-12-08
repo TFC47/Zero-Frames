@@ -89,6 +89,14 @@ export function PdfToImageModule() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [previewPageId, setPreviewPageId] = useState<string | null>(null);
 
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", {
+        detail: { tool: "pdf-to-image", dirty: pages.length > 0 },
+      })
+    );
+  }, [pages.length]);
+
   // Destroy any active pdf.js worker proxies on unmount
   useEffect(() => {
     const docsMap = docsRef.current;

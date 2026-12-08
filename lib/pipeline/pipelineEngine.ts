@@ -146,10 +146,64 @@ export function describePipelineStep(step: PipelineStep): string {
   }
 }
 
+const IMAGE_FILE_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "avif",
+  "bmp",
+  "tif",
+  "tiff",
+  "ico",
+  "heic",
+  "heif",
+  "gif",
+  "svg",
+]);
+
+/**
+ * Validates that an input file's type/extension matches the pipeline step requirement,
+ * failing early with a clear message before loading decoders or AI models.
+ */
+export function assertPipelineStepInput(
+  file: { name: string; type?: string },
+  step: PipelineStep
+): void {
+  const lowerName = file.name.toLowerCase();
+  const ext = lowerName.includes(".") ? lowerName.split(".").pop() || "" : "";
+  const mime = (file.type || "").toLowerCase();
+
+  if (step.type === "pdf-to-images") {
+    if (mime === "application/pdf" || ext === "pdf") return;
+    throw new Error(
+      `Step "${describePipelineStep(step)}" requires a .pdf file (received "${file.name}").`
+    );
+  }
+
+  if (step.type === "svg-optimize") {
+    if (mime.includes("svg") || ext === "svg") return;
+    throw new Error(
+      `Step "${describePipelineStep(step)}" requires a .svg file (received "${file.name}").`
+    );
+  }
+
+  if (step.type !== "images-to-pdf") {
+    const looksImage =
+      mime.startsWith("image/") || IMAGE_FILE_EXTENSIONS.has(ext);
+    if (!looksImage) {
+      throw new Error(
+        `Step "${describePipelineStep(step)}" requires an image file (received "${file.name}").`
+      );
+    }
+  }
+}
+
 async function runSingleFileStep(
   file: File,
   step: PipelineStep
 ): Promise<File[]> {
+  assertPipelineStepInput(file, step);
   if (step.type === "image-resize") {
     const ext = file.name.toLowerCase().endsWith(".png") ? "png" : "webp";
     const res = await convertImageFileClient(file, {

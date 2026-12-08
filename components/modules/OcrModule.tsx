@@ -29,6 +29,7 @@ import {
   invoicesToCsv,
   type ExtractedInvoiceRecord,
 } from "@/lib/ocr/invoiceExtractor";
+import { decodeImageFileClient } from "@/lib/image/convertImageClient";
 import { formatBytes, replaceExtension, triggerDownload } from "@/lib/utils/formatters";
 
 const OCR_LANGUAGES = [
@@ -126,8 +127,15 @@ export function OcrModule() {
             await disposePdfDocumentProxy(proxy);
           }
         } else {
+          const decoded = await decodeImageFileClient(f);
+          const pngBlob = await new Promise<Blob>((resolve, reject) => {
+            decoded.canvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error("Image decode failed"))),
+              "image/png"
+            );
+          });
           const w = await getOcrWorker();
-          const ocrRes = await w.recognize(f);
+          const ocrRes = await w.recognize(pngBlob);
           combinedText = ocrRes.data.text;
         }
 
@@ -158,16 +166,19 @@ export function OcrModule() {
     setExtractedText("");
     setAvgConfidence(null);
 
-    const { createWorker } = await import("tesseract.js");
-    const worker = await createWorker(lang, undefined, {
-      logger: (m) => {
-        if (m.status === "recognizing text" && typeof m.progress === "number") {
-          setStageText(`Recognizing characters (${Math.round(m.progress * 100)}%)...`);
-        }
-      },
-    });
+    let worker: Awaited<
+      ReturnType<(typeof import("tesseract.js"))["createWorker"]>
+    > | null = null;
 
     try {
+      const { createWorker } = await import("tesseract.js");
+      worker = await createWorker(lang, undefined, {
+        logger: (m) => {
+          if (m.status === "recognizing text" && typeof m.progress === "number") {
+            setStageText(`Recognizing characters (${Math.round(m.progress * 100)}%)...`);
+          }
+        },
+      });
       const pageInputs: {
         blob: Blob;
         mimeType: "image/png" | "image/jpeg";
@@ -201,17 +212,9 @@ export function OcrModule() {
           await disposePdfDocumentProxy(proxy);
         }
       } else {
-        const bmp = await createImageBitmap(file);
-        const w = bmp.width || 1;
-        const h = bmp.height || 1;
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        canvas.getContext("2d")!.drawImage(bmp, 0, 0);
-        bmp.close();
-
+        const decoded = await decodeImageFileClient(file);
         const pngBlob = await new Promise<Blob>((resolve, reject) => {
-          canvas.toBlob(
+          decoded.canvas.toBlob(
             (b) => (b ? resolve(b) : reject(new Error("Image encode failed"))),
             "image/png"
           );
@@ -219,8 +222,8 @@ export function OcrModule() {
         pageInputs.push({
           blob: pngBlob,
           mimeType: "image/png",
-          widthPx: w,
-          heightPx: h,
+          widthPx: decoded.width,
+          heightPx: decoded.height,
         });
       }
 
@@ -282,7 +285,11 @@ export function OcrModule() {
         err instanceof Error ? err.message : "Local OCR recognition failed."
       );
     } finally {
-      await worker.terminate().catch(() => undefined);
+      if (worker) {
+        await (worker as { terminate: () => Promise<unknown> })
+          .terminate()
+          .catch(() => undefined);
+      }
       setIsRunning(false);
     }
   };
@@ -365,6 +372,12 @@ export function OcrModule() {
         </button>
       </div>
 
+      {errorMsg && (
+        <div className="bg-[#081216] border border-cyan-400/45 rounded-xl p-3 text-xs text-white">
+          {errorMsg}
+        </div>
+      )}
+
       {ocrMode === "invoices" ? (
         <div className="space-y-4">
           <DropzoneCard
@@ -377,10 +390,13 @@ export function OcrModule() {
               "image/png": [".png"],
               "image/jpeg": [".jpg", ".jpeg"],
               "image/webp": [".webp"],
+              "image/bmp": [".bmp"],
+              "image/tiff": [".tif", ".tiff"],
+              "image/heic": [".heic", ".heif"],
             }}
             title="Drop batch invoices, receipts, or statements (PDF or photos)"
             subtitle="Extracts Vendor, Invoice #, Dates, Currency, Subtotal, Tax/GST, Tax ID, and Total locally into CSV or JSON"
-            formatBadges={["PDF", "PNG", "JPG", "WEBP"]}
+            formatBadges={["PDF", "PNG", "JPG", "WEBP", "TIFF", "HEIC"]}
           />
 
           {isRunning && (
@@ -438,7 +454,12 @@ export function OcrModule() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setInvoiceRecords([])}
+                    onClick={() => {
+                      setInvoiceRecords([]);
+                      setErrorMsg(null);
+                      setProgressPct(0);
+                      setStageText("");
+                    }}
                     className="px-3 py-1.5 rounded-xl text-xs bg-white/5 border border-white/15 text-white/75 hover:text-white inline-flex items-center gap-1"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -552,6 +573,8 @@ export function OcrModule() {
                   setOcrPages([]);
                   setAvgConfidence(null);
                   setErrorMsg(null);
+                  setProgressPct(0);
+                  setStageText("");
                 }}
                 className="p-2 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white"
               >
@@ -606,6 +629,8 @@ export function OcrModule() {
             "image/jpeg": [".jpg", ".jpeg"],
             "image/webp": [".webp"],
             "image/bmp": [".bmp"],
+            "image/tiff": [".tif", ".tiff"],
+            "image/heic": [".heic", ".heif"],
           }}
           title={
             sourceFile
@@ -613,7 +638,7 @@ export function OcrModule() {
               : "Drop a scanned PDF, receipt, or screenshot for OCR"
           }
           subtitle="Extracts editable text locally in WASM and embeds invisible copyable text onto a Searchable PDF"
-          formatBadges={["PDF", "PNG", "JPG", "WEBP", "BMP"]}
+          formatBadges={["PDF", "PNG", "JPG", "WEBP", "TIFF", "HEIC"]}
         />
 
         {isRunning && (
@@ -631,12 +656,6 @@ export function OcrModule() {
                 style={{ width: `${progressPct}%` }}
               />
             </div>
-          </div>
-        )}
-
-        {errorMsg && (
-          <div className="bg-[#081216] border border-cyan-400/45 rounded-xl p-3 text-xs text-white">
-            {errorMsg}
           </div>
         )}
 

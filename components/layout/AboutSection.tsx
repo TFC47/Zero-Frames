@@ -117,7 +117,8 @@ export function AboutSection() {
               Need Custom AI, Media, or Document Pipelines Integrated Into Your Product?
             </h3>
             <p className="text-xs sm:text-sm text-white/65 leading-relaxed">
-              Run Zero-Frames privately inside your own VPC with the included Docker setup (`docker compose up`) or partner directly with{" "}
+              Run Zero-Frames privately inside your own VPC with the included Docker setup (
+              <code className="text-cyan-300 font-mono">docker compose up</code>) or partner directly with{" "}
               <strong className="text-white">Nxt Apex</strong> to build custom white-label document automation, OCR, and media workflows.
             </p>
           </div>

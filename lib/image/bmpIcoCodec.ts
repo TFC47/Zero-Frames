@@ -560,6 +560,8 @@ export async function decodeTiffToRgba(
   const height = tags.get(257)?.[0] ?? 0;
   if (width <= 0 || height <= 0) throw new Error("TIFF missing dimensions");
 
+  const bitsPerSample = tags.get(258) ?? [8];
+  const sampleBits = bitsPerSample[0] ?? 8;
   const compression = tags.get(259)?.[0] ?? 1;
   const photometric = tags.get(262)?.[0] ?? 2;
   const stripOffsets = tags.get(273) ?? [];
@@ -570,6 +572,14 @@ export async function decodeTiffToRgba(
   const predictor = tags.get(317)?.[0] ?? 1;
   const colorMap = tags.get(320) ?? [];
 
+  if (photometric === 5) {
+    throw new Error("CMYK TIFF images are not supported in pure-TS browser decoder");
+  }
+  if (sampleBits !== 8 && sampleBits !== 16) {
+    throw new Error(
+      `Unsupported ${sampleBits}-bit TIFF sample depth in browser decoder (only 8-bit and 16-bit are supported)`
+    );
+  }
   if (planarConfig !== 1) {
     throw new Error("Planar TIFF images are not supported in pure-TS decoder");
   }
@@ -577,14 +587,17 @@ export async function decodeTiffToRgba(
     throw new Error("TIFF contains no strip image data");
   }
 
+  const bytesPerSample = sampleBits === 16 ? 2 : 1;
   const rgba = new Uint8Array(width * height * 4);
   let currentRow = 0;
 
   for (let s = 0; s < stripOffsets.length && currentRow < height; s++) {
     const rowsInThisStrip = Math.min(rowsPerStrip, height - currentRow);
-    const expectedBytes = rowsInThisStrip * width * samplesPerPixel;
+    const expectedBytes = rowsInThisStrip * width * samplesPerPixel * bytesPerSample;
     const start = stripOffsets[s];
-    const len = stripByteCounts[s] ?? expectedBytes;
+    const len =
+      stripByteCounts[s] ??
+      (compression === 1 ? expectedBytes : Math.max(0, buf.length - start));
     const rawStrip = buf.subarray(start, Math.min(buf.length, start + len));
 
     let stripPixels: Uint8Array;
@@ -600,15 +613,42 @@ export async function decodeTiffToRgba(
 
     if (predictor === 2 && stripPixels.length >= expectedBytes) {
       const decodedPred = new Uint8Array(stripPixels);
-      for (let r = 0; r < rowsInThisStrip; r++) {
-        const rowOff = r * width * samplesPerPixel;
-        for (let x = samplesPerPixel; x < width * samplesPerPixel; x++) {
-          decodedPred[rowOff + x] =
-            (decodedPred[rowOff + x] + decodedPred[rowOff + x - samplesPerPixel]) & 0xff;
+      if (bytesPerSample === 1) {
+        for (let r = 0; r < rowsInThisStrip; r++) {
+          const rowOff = r * width * samplesPerPixel;
+          for (let x = samplesPerPixel; x < width * samplesPerPixel; x++) {
+            decodedPred[rowOff + x] =
+              (decodedPred[rowOff + x] + decodedPred[rowOff + x - samplesPerPixel]) & 0xff;
+          }
+        }
+      } else {
+        const predView = new DataView(
+          decodedPred.buffer,
+          decodedPred.byteOffset,
+          decodedPred.byteLength
+        );
+        for (let r = 0; r < rowsInThisStrip; r++) {
+          const rowByteOff = r * width * samplesPerPixel * 2;
+          for (let x = samplesPerPixel; x < width * samplesPerPixel; x++) {
+            const curOff = rowByteOff + x * 2;
+            const prevOff = rowByteOff + (x - samplesPerPixel) * 2;
+            const sum =
+              (predView.getUint16(curOff, isLE) +
+                predView.getUint16(prevOff, isLE)) &
+              0xffff;
+            predView.setUint16(curOff, sum, isLE);
+          }
         }
       }
       stripPixels = decodedPred;
     }
+
+    const readChannel8 = (pixelSampleIdx: number, channel: number, fallback: number): number => {
+      const byteOff = (pixelSampleIdx + channel) * bytesPerSample;
+      if (byteOff + bytesPerSample > stripPixels.length) return fallback;
+      if (bytesPerSample === 1) return stripPixels[byteOff];
+      return isLE ? stripPixels[byteOff + 1] : stripPixels[byteOff];
+    };
 
     for (let r = 0; r < rowsInThisStrip; r++) {
       const y = currentRow + r;
@@ -616,24 +656,25 @@ export async function decodeTiffToRgba(
         const srcIdx = (r * width + x) * samplesPerPixel;
         const dstIdx = (y * width + x) * 4;
         if (photometric === 3 && colorMap.length >= 768) {
-          const idx = stripPixels[srcIdx] ?? 0;
+          const idx = readChannel8(srcIdx, 0, 0);
           const entries = colorMap.length / 3;
           rgba[dstIdx] = (colorMap[idx] ?? 0) >> 8;
           rgba[dstIdx + 1] = (colorMap[entries + idx] ?? 0) >> 8;
           rgba[dstIdx + 2] = (colorMap[entries * 2 + idx] ?? 0) >> 8;
           rgba[dstIdx + 3] = 255;
         } else if (samplesPerPixel === 1) {
-          const val = stripPixels[srcIdx] ?? 0;
+          const val = readChannel8(srcIdx, 0, 0);
           const v = photometric === 0 ? 255 - val : val;
           rgba[dstIdx] = v;
           rgba[dstIdx + 1] = v;
           rgba[dstIdx + 2] = v;
           rgba[dstIdx + 3] = 255;
         } else {
-          rgba[dstIdx] = stripPixels[srcIdx] ?? 0;
-          rgba[dstIdx + 1] = stripPixels[srcIdx + 1] ?? 0;
-          rgba[dstIdx + 2] = stripPixels[srcIdx + 2] ?? 0;
-          rgba[dstIdx + 3] = samplesPerPixel >= 4 ? (stripPixels[srcIdx + 3] ?? 255) : 255;
+          rgba[dstIdx] = readChannel8(srcIdx, 0, 0);
+          rgba[dstIdx + 1] = readChannel8(srcIdx, 1, 0);
+          rgba[dstIdx + 2] = readChannel8(srcIdx, 2, 0);
+          rgba[dstIdx + 3] =
+            samplesPerPixel >= 4 ? readChannel8(srcIdx, 3, 255) : 255;
         }
       }
     }

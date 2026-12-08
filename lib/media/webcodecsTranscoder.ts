@@ -18,6 +18,7 @@ export interface WebCodecsTranscodeOptions {
   width?: number;
   height?: number;
   videoBitrateBps?: number;
+  stripAudio?: boolean;
   startTimeSec?: number;
   endTimeSec?: number;
   aspectPreset?: "original" | "16:9" | "9:16" | "1:1" | "4:5";
@@ -202,9 +203,12 @@ export async function transcodeVideoWithWebCodecs(
   const url = URL.createObjectURL(file);
   const video = document.createElement("video");
   video.src = url;
-  video.muted = false;
+  video.muted = Boolean(options.stripAudio);
   video.playsInline = true;
   video.crossOrigin = "anonymous";
+
+  let audioCtx: AudioContext | null = null;
+  let watchdogId: number | null = null;
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -242,15 +246,43 @@ export async function transcodeVideoWithWebCodecs(
     const canvasStream = canvas.captureStream(30);
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
-    // Preserve audio track via captureStream when available
-    const videoWithCapture = video as HTMLVideoElement & {
-      captureStream?: () => MediaStream;
-      mozCaptureStream?: () => MediaStream;
-    };
-    const mediaStream = videoWithCapture.captureStream?.() ?? videoWithCapture.mozCaptureStream?.();
-    if (mediaStream) {
-      for (const audioTrack of mediaStream.getAudioTracks()) {
-        combinedTracks.push(audioTrack);
+    // Preserve audio without speaker playback by routing via Web Audio API destination
+    // (setting video.muted = true directly silences HTMLMediaElement.captureStream()).
+    if (!options.stripAudio) {
+      let attachedAudio = false;
+      if (typeof AudioContext !== "undefined") {
+        try {
+          audioCtx = new AudioContext();
+          if (audioCtx.state === "suspended") {
+            await audioCtx.resume().catch(() => undefined);
+          }
+          const mediaNode = audioCtx.createMediaElementSource(video);
+          const streamDest = audioCtx.createMediaStreamDestination();
+          mediaNode.connect(streamDest);
+          const ctxTracks = streamDest.stream.getAudioTracks();
+          if (ctxTracks.length > 0) {
+            combinedTracks.push(...ctxTracks);
+            attachedAudio = true;
+          }
+        } catch {
+          await audioCtx?.close().catch(() => undefined);
+          audioCtx = null;
+        }
+      }
+
+      if (!attachedAudio) {
+        const videoWithCapture = video as HTMLVideoElement & {
+          captureStream?: () => MediaStream;
+          mozCaptureStream?: () => MediaStream;
+        };
+        const mediaStream =
+          videoWithCapture.captureStream?.() ?? videoWithCapture.mozCaptureStream?.();
+        const capAudio = mediaStream?.getAudioTracks() ?? [];
+        if (capAudio.length > 0) {
+          combinedTracks.push(...capAudio);
+        } else {
+          video.muted = true;
+        }
       }
     }
 
@@ -272,36 +304,51 @@ export async function transcodeVideoWithWebCodecs(
 
     let rafId = 0;
     let aborted = false;
-    const onAbort = () => {
-      aborted = true;
+    let finished = false;
+    const stopRecording = () => {
+      if (finished) return;
+      finished = true;
       cancelAnimationFrame(rafId);
+      if (watchdogId !== null) {
+        window.clearInterval(watchdogId);
+        watchdogId = null;
+      }
       video.pause();
       if (recorder.state !== "inactive") recorder.stop();
     };
+    const onAbort = () => {
+      aborted = true;
+      stopRecording();
+    };
     options.signal?.addEventListener("abort", onAbort, { once: true });
+    video.onended = () => stopRecording();
 
     recorder.start(250);
-    video.muted = true; // Prevent speaker playback while preserving captureStream audio if available
     await video.play();
 
     const drawLoop = () => {
-      if (aborted) return;
+      if (aborted || finished) return;
       ctx.drawImage(video, sx, sy, sw, sh, 0, 0, dw, dh);
       const elapsed = Math.max(0, video.currentTime - startSec);
       const pct = Math.min(98, Math.round((elapsed / clipDuration) * 100));
       options.onProgress?.(pct, "WebCodecs GPU encoding...");
 
       if (video.ended || video.currentTime >= endSec) {
-        video.pause();
-        if (recorder.state !== "inactive") recorder.stop();
+        stopRecording();
         return;
       }
       rafId = requestAnimationFrame(drawLoop);
     };
 
+    watchdogId = window.setInterval(() => {
+      if (aborted || video.ended || video.currentTime >= endSec) {
+        stopRecording();
+      }
+    }, 250);
+
     rafId = requestAnimationFrame(drawLoop);
     const blob = await donePromise;
-    cancelAnimationFrame(rafId);
+    stopRecording();
     options.signal?.removeEventListener("abort", onAbort);
 
     if (aborted) {
@@ -321,8 +368,12 @@ export async function transcodeVideoWithWebCodecs(
         : "WebCodecs Browser Engine",
     };
   } finally {
+    if (watchdogId !== null) window.clearInterval(watchdogId);
+    video.onended = null;
     video.pause();
     video.removeAttribute("src");
+    video.load();
+    await audioCtx?.close().catch(() => undefined);
     URL.revokeObjectURL(url);
   }
 }

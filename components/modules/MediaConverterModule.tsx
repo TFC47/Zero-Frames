@@ -213,7 +213,23 @@ export function MediaConverterModule() {
       const isAud = isAudioFormat(ext) || file.type.startsWith("audio/");
       const el = document.createElement(isAud ? "audio" : "video");
       el.preload = "metadata";
+      let settled = false;
+      const cleanup = () => {
+        el.onloadedmetadata = null;
+        el.onerror = null;
+        el.removeAttribute("src");
+        el.load();
+      };
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({});
+      }, 10_000);
       el.onloadedmetadata = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
         const durationSec =
           Number.isFinite(el.duration) && el.duration > 0 ? el.duration : undefined;
         const videoWidth =
@@ -224,9 +240,16 @@ export function MediaConverterModule() {
           !isAud && el instanceof HTMLVideoElement && el.videoHeight > 0
             ? el.videoHeight
             : undefined;
+        cleanup();
         resolve({ durationSec, videoWidth, videoHeight });
       };
-      el.onerror = () => resolve({});
+      el.onerror = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        cleanup();
+        resolve({});
+      };
       el.src = url;
     });
   }, []);
@@ -414,22 +437,38 @@ export function MediaConverterModule() {
       };
       const allowCopy = streamCopy && canUseLosslessStreamCopy(srcExt, mediaCfg);
 
-      return runner.runSingleFile({
-        file: sourceFile,
-        outputExt: targetFormat,
-        mimeType: MEDIA_MIME_MAP[targetFormat],
-        signal,
-        onProgress: (pct) => {
-          setItems((prev) =>
-            prev.map((it) => (it.id === item.id ? { ...it, progress: pct } : it))
-          );
-        },
-        buildArgs: (inName, outName) =>
-          buildMediaFfmpegArgs(inName, outName, {
-            ...mediaCfg,
-            streamCopy: allowCopy,
-          }).filter((a) => a !== "-y"),
-      });
+      const executeWasm = (useStreamCopy: boolean) =>
+        runner.runSingleFile({
+          file: sourceFile,
+          outputExt: targetFormat,
+          mimeType: MEDIA_MIME_MAP[targetFormat],
+          signal,
+          onProgress: (pct) => {
+            setItems((prev) =>
+              prev.map((it) => (it.id === item.id ? { ...it, progress: pct } : it))
+            );
+          },
+          buildArgs: (inName, outName) =>
+            buildMediaFfmpegArgs(inName, outName, {
+              ...mediaCfg,
+              streamCopy: useStreamCopy,
+            }).filter((a) => a !== "-y"),
+        });
+
+      try {
+        return await executeWasm(allowCopy);
+      } catch (wasmErr) {
+        if (!allowCopy || signal.aborted) throw wasmErr;
+        // Incompatible codecs inside source container (e.g. MKV Opus/VP9 -> MP4) fail `-c copy`; retry clean re-encode
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id
+              ? { ...it, statusText: "Re-encoding incompatible track..." }
+              : it
+          )
+        );
+        return executeWasm(false);
+      }
     },
     [
       audioChannels,
@@ -525,6 +564,7 @@ export function MediaConverterModule() {
             const gpuRes = await transcodeVideoWithWebCodecs(sourceFile, {
               targetFormat: targetFormat === "mp4" ? "mp4" : "webm",
               height: resolutionHeight > 0 ? resolutionHeight : undefined,
+              stripAudio,
               videoBitrateBps:
                 eff.videoBitrate !== "auto"
                   ? parseInt(eff.videoBitrate, 10) *
@@ -576,47 +616,65 @@ export function MediaConverterModule() {
           }, 350);
 
           try {
-            const fd = new FormData();
-            fd.append("kind", "media");
-            fd.append("file", sourceFile);
-            fd.append("targetFormat", targetFormat);
-            fd.append("audioBitrate", eff.audioBitrate);
-            fd.append("sampleRate", String(sampleRate));
-            fd.append("audioChannels", String(audioChannels));
-            fd.append("videoBitrate", eff.videoBitrate);
-            fd.append("resolutionHeight", String(resolutionHeight));
-            fd.append("fps", String(fps));
-            fd.append("preset", preset);
-            fd.append("stripAudio", String(stripAudio));
-            if (eff.startTime !== undefined) {
-              fd.append("startTime", String(eff.startTime));
-            }
-            if (eff.endTime !== undefined) {
-              fd.append("endTime", String(eff.endTime));
-            }
-            fd.append("clipDurationSec", String(eff.clipDurationSec));
-            if (eff.aspectPreset && eff.aspectPreset !== "original") {
-              fd.append("aspectPreset", eff.aspectPreset);
-            }
-            if (eff.crop) {
-              fd.append("crop", JSON.stringify(eff.crop));
-            }
-            fd.append("voiceDenoise", String(voiceDenoise));
-            if (audioFadeInSec > 0) {
-              fd.append("audioFadeInSec", String(audioFadeInSec));
-            }
-            if (audioFadeOutSec > 0) {
-              fd.append("audioFadeOutSec", String(audioFadeOutSec));
-            }
-            if (allowStreamCopy) {
-              fd.append("streamCopy", "true");
-            }
+            const buildServerFormData = (useCopy: boolean) => {
+              const fd = new FormData();
+              fd.append("kind", "media");
+              fd.append("file", sourceFile);
+              fd.append("targetFormat", targetFormat);
+              fd.append("audioBitrate", eff.audioBitrate);
+              fd.append("sampleRate", String(sampleRate));
+              fd.append("audioChannels", String(audioChannels));
+              fd.append("videoBitrate", eff.videoBitrate);
+              fd.append("resolutionHeight", String(resolutionHeight));
+              fd.append("fps", String(fps));
+              fd.append("preset", preset);
+              fd.append("stripAudio", String(stripAudio));
+              if (eff.startTime !== undefined) {
+                fd.append("startTime", String(eff.startTime));
+              }
+              if (eff.endTime !== undefined) {
+                fd.append("endTime", String(eff.endTime));
+              }
+              fd.append("clipDurationSec", String(eff.clipDurationSec));
+              if (eff.aspectPreset && eff.aspectPreset !== "original") {
+                fd.append("aspectPreset", eff.aspectPreset);
+              }
+              if (eff.crop) {
+                fd.append("crop", JSON.stringify(eff.crop));
+              }
+              fd.append("voiceDenoise", String(voiceDenoise));
+              if (audioFadeInSec > 0) {
+                fd.append("audioFadeInSec", String(audioFadeInSec));
+              }
+              if (audioFadeOutSec > 0) {
+                fd.append("audioFadeOutSec", String(audioFadeOutSec));
+              }
+              if (useCopy) {
+                fd.append("streamCopy", "true");
+              }
+              return fd;
+            };
 
-            const res = await fetch("/api/media/convert", {
+            let res = await fetch("/api/media/convert", {
               method: "POST",
-              body: fd,
+              body: buildServerFormData(allowStreamCopy),
               signal: controller.signal,
             });
+
+            if (!res.ok && allowStreamCopy && !controller.signal.aborted) {
+              setItems((prev) =>
+                prev.map((it) =>
+                  it.id === item.id
+                    ? { ...it, statusText: "Stream copy incompatible — re-encoding..." }
+                    : it
+                )
+              );
+              res = await fetch("/api/media/convert", {
+                method: "POST",
+                body: buildServerFormData(false),
+                signal: controller.signal,
+              });
+            }
 
             if (!res.ok) {
               const errJson = await res.json().catch(() => ({}));

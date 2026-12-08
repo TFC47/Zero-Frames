@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Shapes,
   Copy,
@@ -9,9 +9,13 @@ import {
   Archive,
   Sparkles,
   Loader2,
+  Trash2,
 } from "lucide-react";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
-import { optimizeSvgMarkup } from "@/lib/svg/svgOptimizer";
+import {
+  ensureSvgExplicitDimensions,
+  optimizeSvgMarkup,
+} from "@/lib/svg/svgOptimizer";
 import { encodePngFramesToIco } from "@/lib/image/bmpIcoCodec";
 import { createBatchZip } from "@/lib/zip/batchZip";
 import { formatBytes, triggerDownload } from "@/lib/utils/formatters";
@@ -92,6 +96,21 @@ export function SvgIconModule() {
   const [cornerRadiusPct, setCornerRadiusPct] = useState<number>(18);
   const [isGeneratingIcons, setIsGeneratingIcons] = useState(false);
   const [bundleSummary, setBundleSummary] = useState<string | null>(null);
+  const [iconError, setIconError] = useState<string | null>(null);
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("zf:tool-dirty", {
+        detail: {
+          tool: "svg-icons",
+          dirty:
+            rawSvg !== SAMPLE_SVG ||
+            iconSourceFile !== null ||
+            bundleSummary !== null,
+        },
+      })
+    );
+  }, [bundleSummary, iconSourceFile, rawSvg]);
 
   const optimized = useMemo(
     () =>
@@ -112,16 +131,25 @@ export function SvgIconModule() {
     ]
   );
 
+  const isValidSvg = useMemo(
+    () => /<svg\b[\s\S]*>/i.test(optimized.optimizedSvg),
+    [optimized.optimizedSvg]
+  );
+
   const previewSvgDataUrl = useMemo(() => {
-    const encoded = encodeURIComponent(optimized.optimizedSvg || "<svg></svg>");
+    const safeSvg = isValidSvg
+      ? ensureSvgExplicitDimensions(optimized.optimizedSvg, 512)
+      : "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" width=\"128\" height=\"128\"></svg>";
+    const encoded = encodeURIComponent(safeSvg);
     return `data:image/svg+xml;charset=utf-8,${encoded}`;
-  }, [optimized.optimizedSvg]);
+  }, [isValidSvg, optimized.optimizedSvg]);
 
   const handleSvgFileDrop = async (files: File[]) => {
     const file = files[0];
     if (!file) return;
     setSvgFilename(file.name);
     setRawSvg(await file.text());
+    setIconError(null);
   };
 
   const handleIconFileDrop = (files: File[]) => {
@@ -131,16 +159,47 @@ export function SvgIconModule() {
     setIconSourceFile(file);
     setIconPreviewUrl(createUrl(file));
     setBundleSummary(null);
+    setIconError(null);
+  };
+
+  const handleClearIconSource = () => {
+    if (iconPreviewUrl) revokeUrl(iconPreviewUrl);
+    setIconSourceFile(null);
+    setIconPreviewUrl(null);
+    setBundleSummary(null);
+    setIconError(null);
   };
 
   const handleGenerateIconBundle = async () => {
-    const sourceUrl =
-      iconPreviewUrl ||
-      `data:image/svg+xml;charset=utf-8,${encodeURIComponent(optimized.optimizedSvg)}`;
-
     setIsGeneratingIcons(true);
     setBundleSummary(null);
+    setIconError(null);
     try {
+      let sourceUrl = iconPreviewUrl;
+      const isUploadedSvg =
+        iconSourceFile &&
+        (iconSourceFile.type.includes("svg") ||
+          iconSourceFile.name.toLowerCase().endsWith(".svg"));
+
+      if (isUploadedSvg && iconSourceFile) {
+        const uploadedSvgText = await iconSourceFile.text();
+        if (!/<svg\b[\s\S]*>/i.test(uploadedSvgText)) {
+          throw new Error("Uploaded .svg file does not contain a valid <svg> root.");
+        }
+        sourceUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+          ensureSvgExplicitDimensions(uploadedSvgText, 512)
+        )}`;
+      } else if (!sourceUrl) {
+        if (!isValidSvg) {
+          throw new Error(
+            "Enter valid <svg>...</svg> markup in the SVG tab or upload an image file first."
+          );
+        }
+        sourceUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+          ensureSvgExplicitDimensions(optimized.optimizedSvg, 512)
+        )}`;
+      }
+
       const imgEl = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new window.Image();
         el.onload = () => resolve(el);
@@ -235,6 +294,10 @@ export function SvgIconModule() {
       triggerDownload(zip, "zero-frames-app-icons.zip");
       setBundleSummary(
         `Generated 9 assets (favicon.ico + 6 PNGs + site.webmanifest + head-tags.html · ${formatBytes(zip.size)})`
+      );
+    } catch (err) {
+      setIconError(
+        err instanceof Error ? err.message : "Failed to generate icon bundle"
       );
     } finally {
       setIsGeneratingIcons(false);
@@ -394,9 +457,16 @@ export function SvgIconModule() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-[#060606] border border-white/10 rounded-2xl p-4 space-y-2">
-                <span className="text-xs font-mono text-white/60 uppercase">
-                  Live Rendered Vector Preview
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono text-white/60 uppercase">
+                    Live Rendered Vector Preview
+                  </span>
+                  {!isValidSvg && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/10 border border-white/25 text-white">
+                      Invalid &lt;svg&gt; tag
+                    </span>
+                  )}
+                </div>
                 <div className="h-56 bg-checkerboard border border-white/15 rounded-xl flex items-center justify-center p-4">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -518,6 +588,23 @@ export function SvgIconModule() {
               <p className="text-xs font-mono text-cyan-300 bg-cyan-400/10 border border-cyan-400/35 rounded-xl p-2.5">
                 {bundleSummary}
               </p>
+            )}
+
+            {iconError && (
+              <p className="text-xs font-mono text-white bg-white/10 border border-white/25 rounded-xl p-2.5">
+                {iconError}
+              </p>
+            )}
+
+            {iconSourceFile && (
+              <button
+                type="button"
+                onClick={handleClearIconSource}
+                className="w-full py-2 px-3 rounded-xl text-xs font-medium bg-white/5 border border-white/15 text-white/75 hover:text-white flex items-center justify-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear Uploaded Logo (Use SVG Tab)
+              </button>
             )}
           </div>
 

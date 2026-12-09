@@ -16,7 +16,18 @@ export async function POST(request: Request) {
     }
 
     const delaysRaw = formData.get("delays");
-    const delays: number[] = delaysRaw ? JSON.parse(String(delaysRaw)) : [];
+    let delays: number[] = [];
+    if (delaysRaw) {
+      try {
+        const parsed = JSON.parse(String(delaysRaw));
+        if (Array.isArray(parsed)) delays = parsed;
+      } catch {
+        return NextResponse.json(
+          { error: "Invalid delays JSON parameter" },
+          { status: 400 }
+        );
+      }
+    }
 
     const sequence = await Promise.all(
       files.map(async (file, idx) => ({

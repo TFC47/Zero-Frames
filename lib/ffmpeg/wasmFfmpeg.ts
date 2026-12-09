@@ -61,7 +61,23 @@ async function rasterizeImageToUniformPng(
 export class WasmFfmpegRunner {
   private ffmpeg: FFmpeg | null = null;
   private loadingPromise: Promise<FFmpeg> | null = null;
+  private execQueue: Promise<unknown> = Promise.resolve();
+  private jobCounter = 0;
   public isMultiThreaded = false;
+
+  private runSerialized<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Promise<T> {
+    if (signal?.aborted) {
+      return Promise.reject(new Error("Conversion cancelled"));
+    }
+    const next = this.execQueue.then(async () => {
+      if (signal?.aborted) {
+        throw new Error("Conversion cancelled");
+      }
+      return task();
+    });
+    this.execQueue = next.catch(() => undefined);
+    return next;
+  }
 
   async ensureLoaded(): Promise<FFmpeg> {
     if (this.ffmpeg && this.ffmpeg.loaded) {
@@ -153,65 +169,67 @@ export class WasmFfmpegRunner {
     onProgress?: (pct: number) => void;
     signal?: AbortSignal;
   }): Promise<Blob> {
-    const ffmpeg = await this.ensureLoaded();
+    return this.runSerialized(params.signal, async () => {
+      const ffmpeg = await this.ensureLoaded();
 
-    if (params.signal?.aborted) {
-      throw new Error("Conversion cancelled");
-    }
-
-    const srcExt = (getFileExtension(params.file.name) || "bin").replace(/[^a-z0-9]/gi, "") || "bin";
-    const stamp = Date.now().toString(36);
-    const inputName = `in_${stamp}.${srcExt}`;
-    const safeOutExt = params.outputExt.replace(/[^a-z0-9]/gi, "") || "bin";
-    const outputName = `out_${stamp}.${safeOutExt}`;
-    const rawArgs = params.buildArgs(inputName, outputName);
-
-    const progressHandler = ({ progress }: { progress: number }) => {
-      if (Number.isFinite(progress) && params.onProgress) {
-        const clamped = Math.max(5, Math.min(99, Math.round(progress * 100)));
-        params.onProgress(clamped);
-      }
-    };
-
-    ffmpeg.on("progress", progressHandler);
-
-    let aborted = false;
-    const onAbort = () => {
-      aborted = true;
-      try {
-        ffmpeg.terminate();
-      } catch {
-        // Ignore
-      }
-      this.ffmpeg = null;
-      this.loadingPromise = null;
-    };
-
-    params.signal?.addEventListener("abort", onAbort, { once: true });
-
-    try {
-      await ffmpeg.writeFile(inputName, await fetchFile(params.file));
-      const exitCode = await ffmpeg.exec(rawArgs);
-      if (aborted || params.signal?.aborted) {
+      if (params.signal?.aborted) {
         throw new Error("Conversion cancelled");
       }
-      if (exitCode !== 0) {
-        throw new Error(`FFmpeg WASM exited with code ${exitCode}`);
+
+      const srcExt = (getFileExtension(params.file.name) || "bin").replace(/[^a-z0-9]/gi, "") || "bin";
+      const jobTag = `${Date.now().toString(36)}_${++this.jobCounter}`;
+      const inputName = `in_${jobTag}.${srcExt}`;
+      const safeOutExt = params.outputExt.replace(/[^a-z0-9]/gi, "") || "bin";
+      const outputName = `out_${jobTag}.${safeOutExt}`;
+      const rawArgs = params.buildArgs(inputName, outputName);
+
+      const progressHandler = ({ progress }: { progress: number }) => {
+        if (Number.isFinite(progress) && params.onProgress) {
+          const clamped = Math.max(5, Math.min(99, Math.round(progress * 100)));
+          params.onProgress(clamped);
+        }
+      };
+
+      ffmpeg.on("progress", progressHandler);
+
+      let aborted = false;
+      const onAbort = () => {
+        aborted = true;
+        try {
+          ffmpeg.terminate();
+        } catch {
+          // Ignore
+        }
+        this.ffmpeg = null;
+        this.loadingPromise = null;
+      };
+
+      params.signal?.addEventListener("abort", onAbort, { once: true });
+
+      try {
+        await ffmpeg.writeFile(inputName, await fetchFile(params.file));
+        const exitCode = await ffmpeg.exec(rawArgs);
+        if (aborted || params.signal?.aborted) {
+          throw new Error("Conversion cancelled");
+        }
+        if (exitCode !== 0) {
+          throw new Error(`FFmpeg WASM exited with code ${exitCode}`);
+        }
+        const data = await ffmpeg.readFile(outputName);
+        const bytes =
+          data instanceof Uint8Array
+            ? new Uint8Array(data)
+            : new TextEncoder().encode(data);
+        return new Blob([bytes], { type: params.mimeType });
+      } finally {
+        params.signal?.removeEventListener("abort", onAbort);
+        if (this.ffmpeg) {
+          this.ffmpeg.off("progress", progressHandler);
+          await this.ffmpeg.deleteFile(inputName).catch(() => undefined);
+          await this.ffmpeg.deleteFile(outputName).catch(() => undefined);
+        }
       }
-      const data = await ffmpeg.readFile(outputName);
-      const bytes =
-        data instanceof Uint8Array
-          ? new Uint8Array(data)
-          : new TextEncoder().encode(data);
-      return new Blob([bytes], { type: params.mimeType });
-    } finally {
-      params.signal?.removeEventListener("abort", onAbort);
-      if (this.ffmpeg) {
-        this.ffmpeg.off("progress", progressHandler);
-        await this.ffmpeg.deleteFile(inputName).catch(() => undefined);
-        await this.ffmpeg.deleteFile(outputName).catch(() => undefined);
-      }
-    }
+    });
   }
 
   async assembleFramesToGif(params: {
@@ -227,98 +245,117 @@ export class WasmFfmpegRunner {
     if (params.frames.length === 0) {
       throw new Error("At least one image frame is required");
     }
-    const ffmpeg = await this.ensureLoaded();
+    return this.runSerialized(params.signal, async () => {
+      const ffmpeg = await this.ensureLoaded();
 
-    // Probe first image dimensions
-    const firstUrl = URL.createObjectURL(params.frames[0].file);
-    const firstDims = await new Promise<{ w: number; h: number }>(
-      (resolve, reject) => {
-        const el = new window.Image();
-        el.onload = () => resolve({ w: el.naturalWidth, h: el.naturalHeight });
-        el.onerror = () => reject(new Error("Cannot read first frame image"));
-        el.src = firstUrl;
-      }
-    ).finally(() => URL.revokeObjectURL(firstUrl));
+      // Probe first image dimensions
+      const firstUrl = URL.createObjectURL(params.frames[0].file);
+      const firstDims = await new Promise<{ w: number; h: number }>(
+        (resolve, reject) => {
+          const el = new window.Image();
+          el.onload = () => resolve({ w: el.naturalWidth, h: el.naturalHeight });
+          el.onerror = () => reject(new Error("Cannot read first frame image"));
+          el.src = firstUrl;
+        }
+      ).finally(() => URL.revokeObjectURL(firstUrl));
 
-    const targetW =
-      params.width && params.width > 0
-        ? Math.max(16, Math.round(params.width))
-        : firstDims.w || 500;
-    const safeFirstW = firstDims.w || targetW;
-    const safeFirstH = firstDims.h || targetW;
-    const targetH = Math.max(16, Math.round((safeFirstH / safeFirstW) * targetW));
+      const targetW =
+        params.width && params.width > 0
+          ? Math.max(16, Math.round(params.width))
+          : firstDims.w || 500;
+      const safeFirstW = firstDims.w || targetW;
+      const safeFirstH = firstDims.h || targetW;
+      const targetH = Math.max(16, Math.round((safeFirstH / safeFirstW) * targetW));
 
-    const stamp = Date.now().toString(36);
-    const writtenFiles: string[] = [];
-    const concatLines: string[] = [];
+      const jobTag = `${Date.now().toString(36)}_${++this.jobCounter}`;
+      const writtenFiles: string[] = [];
+      const concatLines: string[] = [];
 
-    try {
-      for (let i = 0; i < params.frames.length; i++) {
-        if (params.signal?.aborted) throw new Error("Conversion cancelled");
-        const fname = `seq_${stamp}_${String(i).padStart(4, "0")}.png`;
-        const pngBytes = await rasterizeImageToUniformPng(
-          params.frames[i].file,
-          targetW,
-          targetH
+      let aborted = false;
+      const onAbort = () => {
+        aborted = true;
+        try {
+          ffmpeg.terminate();
+        } catch {
+          // Ignore
+        }
+        this.ffmpeg = null;
+        this.loadingPromise = null;
+      };
+      params.signal?.addEventListener("abort", onAbort, { once: true });
+
+      try {
+        for (let i = 0; i < params.frames.length; i++) {
+          if (aborted || params.signal?.aborted) throw new Error("Conversion cancelled");
+          const fname = `seq_${jobTag}_${String(i).padStart(4, "0")}.png`;
+          const pngBytes = await rasterizeImageToUniformPng(
+            params.frames[i].file,
+            targetW,
+            targetH
+          );
+          await ffmpeg.writeFile(fname, pngBytes);
+          writtenFiles.push(fname);
+          const dur = Math.max(0.02, (params.frames[i].delayMs || 100) / 1000);
+          concatLines.push(`file '${fname}'`);
+          concatLines.push(`duration ${dur.toFixed(3)}`);
+          params.onProgress?.(Math.round(((i + 1) / params.frames.length) * 45));
+        }
+
+        concatLines.push(`file '${writtenFiles[writtenFiles.length - 1]}'`);
+        const concatName = `concat_${jobTag}.txt`;
+        const outName = `seq_out_${jobTag}.gif`;
+        await ffmpeg.writeFile(
+          concatName,
+          new TextEncoder().encode(concatLines.join("\n"))
         );
-        await ffmpeg.writeFile(fname, pngBytes);
-        writtenFiles.push(fname);
-        const dur = Math.max(0.02, (params.frames[i].delayMs || 100) / 1000);
-        concatLines.push(`file '${fname}'`);
-        concatLines.push(`duration ${dur.toFixed(3)}`);
-        params.onProgress?.(Math.round(((i + 1) / params.frames.length) * 45));
-      }
+        writtenFiles.push(concatName, outName);
 
-      concatLines.push(`file '${writtenFiles[writtenFiles.length - 1]}'`);
-      const concatName = `concat_${stamp}.txt`;
-      const outName = `seq_out_${stamp}.gif`;
-      await ffmpeg.writeFile(
-        concatName,
-        new TextEncoder().encode(concatLines.join("\n"))
-      );
-      writtenFiles.push(concatName, outName);
-
-      const maxColors = Math.max(
-        8,
-        Math.min(256, Math.round(params.maxColors ?? 256))
-      );
-      const dither = params.dither ?? "bayer";
-      const loopCount = params.loopCount ?? 0;
-      const args: string[] = ["-f", "concat", "-safe", "0", "-i", concatName];
-
-      if (params.useTwoPassPalette !== false) {
-        const ditherOpt =
-          dither === "bayer"
-            ? "dither=bayer:bayer_scale=5:diff_mode=rectangle"
-            : dither === "none"
-              ? "dither=none"
-              : `dither=${dither}:diff_mode=rectangle`;
-        args.push(
-          "-lavfi",
-          `[0:v]split[s0][s1];[s0]palettegen=max_colors=${maxColors}:stats_mode=diff[p];[s1][p]paletteuse=${ditherOpt}`
+        const maxColors = Math.max(
+          8,
+          Math.min(256, Math.round(params.maxColors ?? 256))
         );
-      }
+        const dither = params.dither ?? "bayer";
+        const loopCount = params.loopCount ?? 0;
+        const args: string[] = ["-f", "concat", "-safe", "0", "-i", concatName];
 
-      args.push("-loop", String(loopCount), "-f", "gif", outName);
+        if (params.useTwoPassPalette !== false) {
+          const ditherOpt =
+            dither === "bayer"
+              ? "dither=bayer:bayer_scale=5:diff_mode=rectangle"
+              : dither === "none"
+                ? "dither=none"
+                : `dither=${dither}:diff_mode=rectangle`;
+          args.push(
+            "-lavfi",
+            `[0:v]split[s0][s1];[s0]palettegen=max_colors=${maxColors}:stats_mode=diff[p];[s1][p]paletteuse=${ditherOpt}`
+          );
+        }
 
-      const exitCode = await ffmpeg.exec(args);
-      if (exitCode !== 0) {
-        throw new Error(`FFmpeg WASM sequence exited with code ${exitCode}`);
-      }
-      params.onProgress?.(98);
-      const data = await ffmpeg.readFile(outName);
-      const bytes =
-        data instanceof Uint8Array
-          ? new Uint8Array(data)
-          : new TextEncoder().encode(data);
-      return new Blob([bytes], { type: "image/gif" });
-    } finally {
-      if (this.ffmpeg) {
-        for (const f of writtenFiles) {
-          await this.ffmpeg.deleteFile(f).catch(() => undefined);
+        args.push("-loop", String(loopCount), "-f", "gif", outName);
+
+        const exitCode = await ffmpeg.exec(args);
+        if (aborted || params.signal?.aborted) {
+          throw new Error("Conversion cancelled");
+        }
+        if (exitCode !== 0) {
+          throw new Error(`FFmpeg WASM sequence exited with code ${exitCode}`);
+        }
+        params.onProgress?.(98);
+        const data = await ffmpeg.readFile(outName);
+        const bytes =
+          data instanceof Uint8Array
+            ? new Uint8Array(data)
+            : new TextEncoder().encode(data);
+        return new Blob([bytes], { type: "image/gif" });
+      } finally {
+        params.signal?.removeEventListener("abort", onAbort);
+        if (this.ffmpeg) {
+          for (const f of writtenFiles) {
+            await this.ffmpeg.deleteFile(f).catch(() => undefined);
+          }
         }
       }
-    }
+    });
   }
 }
 

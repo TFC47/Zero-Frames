@@ -83,28 +83,7 @@ self.addEventListener("fetch", (event) => {
     url.origin === self.location.origin &&
     url.searchParams.get("shared") === "1"
   ) {
-    // Persistent cache-first strategy for immutable heavy WASM/worker/font binaries
-  if (
-    url.pathname.startsWith("/vendor/") ||
-    url.pathname.startsWith("/fonts/")
-  ) {
-    event.respondWith(
-      caches.open(MODELS_CACHE).then((cache) =>
-        cache.match(event.request).then((cached) => {
-          if (cached) return cached;
-          return fetch(event.request).then((networkRes) => {
-            if (networkRes && networkRes.ok) {
-              cache.put(event.request, networkRes.clone());
-            }
-            return networkRes;
-          });
-        })
-      )
-    );
-    return;
-  }
-
-  event.respondWith(handleShareTarget(event.request));
+    event.respondWith(handleShareTarget(event.request));
     return;
   }
 
@@ -138,6 +117,28 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network-first for HTML navigations with offline shell fallback
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkRes) => {
+          if (networkRes && networkRes.ok && networkRes.type === "basic") {
+            const clone = networkRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return networkRes;
+        })
+        .catch(() =>
+          caches
+            .match(event.request)
+            .then((cached) => cached || caches.match("/"))
+            .then((res) => res || Response.error())
+        )
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for static assets
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const fetchPromise = fetch(event.request)
@@ -150,9 +151,6 @@ self.addEventListener("fetch", (event) => {
         })
         .catch(() => cached || Response.error());
 
-      if (event.request.mode === "navigate") {
-        return fetchPromise.catch(() => cached || caches.match("/"));
-      }
       return cached || fetchPromise;
     })
   );

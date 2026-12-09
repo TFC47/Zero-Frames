@@ -124,10 +124,10 @@ export async function probeWebCodecsCapabilities(): Promise<WebCodecsCapabilityR
   };
 }
 
-function computeTargetDimensions(
+export function computeTargetDimensions(
   srcW: number,
   srcH: number,
-  options: WebCodecsTranscodeOptions
+  options: Pick<WebCodecsTranscodeOptions, "width" | "height" | "aspectPreset" | "cropNormalized">
 ): {
   sx: number;
   sy: number;
@@ -138,14 +138,20 @@ function computeTargetDimensions(
 } {
   let sx = 0;
   let sy = 0;
-  let sw = srcW;
-  let sh = srcH;
+  let sw = Math.max(2, srcW);
+  let sh = Math.max(2, srcH);
 
   if (options.cropNormalized) {
-    sx = Math.max(0, Math.round((options.cropNormalized.x / 100) * srcW));
-    sy = Math.max(0, Math.round((options.cropNormalized.y / 100) * srcH));
-    sw = Math.max(16, Math.round((options.cropNormalized.width / 100) * srcW));
-    sh = Math.max(16, Math.round((options.cropNormalized.height / 100) * srcH));
+    sx = Math.max(0, Math.min(srcW - 2, Math.round((options.cropNormalized.x / 100) * srcW)));
+    sy = Math.max(0, Math.min(srcH - 2, Math.round((options.cropNormalized.y / 100) * srcH)));
+    sw = Math.max(
+      2,
+      Math.min(srcW - sx, Math.round((options.cropNormalized.width / 100) * srcW))
+    );
+    sh = Math.max(
+      2,
+      Math.min(srcH - sy, Math.round((options.cropNormalized.height / 100) * srcH))
+    );
   }
 
   if (options.aspectPreset && options.aspectPreset !== "original") {
@@ -163,8 +169,24 @@ function computeTargetDimensions(
     }
   }
 
-  let dw = options.width && options.width > 0 ? options.width : sw;
-  let dh = options.height && options.height > 0 ? options.height : Math.round((dw * sh) / sw);
+  const hasW = Boolean(options.width && options.width > 0);
+  const hasH = Boolean(options.height && options.height > 0);
+  let dw: number;
+  let dh: number;
+  if (hasW && hasH) {
+    dw = options.width!;
+    dh = options.height!;
+  } else if (hasW) {
+    dw = options.width!;
+    dh = Math.round((dw * sh) / sw);
+  } else if (hasH) {
+    dh = options.height!;
+    dw = Math.round((dh * sw) / sh);
+  } else {
+    dw = sw;
+    dh = sh;
+  }
+
   // Make dimensions even for hardware H.264/VP9 encoders
   dw = Math.max(2, dw - (dw % 2));
   dh = Math.max(2, dh - (dh % 2));

@@ -42,7 +42,14 @@ export async function POST(request: Request) {
         formData.get("mode") || "video-to-gif"
       ) as GifConvertConfig["mode"];
       const cropRaw = formData.get("crop");
-      const crop = cropRaw ? JSON.parse(String(cropRaw)) : undefined;
+      let crop: { x: number; y: number; width: number; height: number } | undefined;
+      if (cropRaw) {
+        try {
+          crop = JSON.parse(String(cropRaw));
+        } catch {
+          return NextResponse.json({ error: "Invalid crop JSON parameter" }, { status: 400 });
+        }
+      }
 
       const result = await convertGifBufferServer(
         inputBytes,
@@ -91,7 +98,14 @@ export async function POST(request: Request) {
     }
 
     const mediaCropRaw = formData.get("crop");
-    const mediaCrop = mediaCropRaw ? JSON.parse(String(mediaCropRaw)) : undefined;
+    let mediaCrop: { x: number; y: number; width: number; height: number } | undefined;
+    if (mediaCropRaw) {
+      try {
+        mediaCrop = JSON.parse(String(mediaCropRaw));
+      } catch {
+        return NextResponse.json({ error: "Invalid crop JSON parameter" }, { status: 400 });
+      }
+    }
 
     const result = await convertMediaBufferServer(
       inputBytes,

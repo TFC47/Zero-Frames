@@ -32,6 +32,7 @@ import {
 import { TOOL_LANDING_CATALOG } from "@/lib/seo/toolLandingCatalog";
 import { TOP_LEVEL_TOOL_ROUTES } from "@/lib/seo/topLevelRoutes";
 import { detectBrowserCapabilities } from "@/lib/runtime/deviceProfile";
+import { computeTargetDimensions } from "@/lib/media/webcodecsTranscoder";
 
 test("decodeTiffToRgba round-trips uncompressed RGBA TIFF produced by encodeRgbaToTiff (Remedy #3)", async () => {
   const w = 6;
@@ -387,4 +388,16 @@ test("TOP_LEVEL_TOOL_ROUTES and detectBrowserCapabilities provide unique routes 
   const caps = detectBrowserCapabilities();
   assert.equal(caps.wasmSupported, true);
   assert.equal(caps.hasFallbackNotice, false);
+});
+
+test("computeTargetDimensions preserves aspect ratio on height-only scaling and clamps crop", () => {
+  const scaled = computeTargetDimensions(1920, 1080, { height: 720 });
+  assert.equal(scaled.dw, 1280);
+  assert.equal(scaled.dh, 720);
+
+  const cropped = computeTargetDimensions(1000, 500, {
+    cropNormalized: { x: 80, y: 80, width: 50, height: 50 },
+  });
+  assert.equal(cropped.sx + cropped.sw <= 1000, true);
+  assert.equal(cropped.sy + cropped.sh <= 500, true);
 });

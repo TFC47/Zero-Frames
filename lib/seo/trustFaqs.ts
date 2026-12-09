@@ -26,6 +26,6 @@ export const CORE_TRUST_FAQS: TrustFaqItem[] = [
   },
   {
     q: "Can teams self-host Zero-Frames offline or inside a private VPC?",
-    a: "Yes. The full repository builds with `docker compose up` for private internal hosting, or `npm run build:static` to export a 100% static client-only bundle with zero server endpoints.",
+    a: "Yes. The full repository builds with docker compose up for private internal hosting, or npm run build:static to export a 100% static client-only bundle with zero server endpoints.",
   },
 ];

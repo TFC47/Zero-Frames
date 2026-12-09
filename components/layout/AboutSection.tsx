@@ -23,7 +23,7 @@ const PILLARS = [
   },
   {
     title: "Offline PWA & Static Export",
-    desc: "Installable Progressive Web App with cached worker assets and a single-command static build (`npm run build:static`) for zero-backend hosting.",
+    desc: "Installable Progressive Web App with cached worker assets and a single-command static build (npm run build:static) for zero-backend hosting.",
     icon: Layers,
   },
 ];

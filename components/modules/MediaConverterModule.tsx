@@ -165,6 +165,7 @@ export function MediaConverterModule() {
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const opfsHandlesRef = useRef<Map<string, OpfsStagedFile>>(new Map());
+  const activeItemIdsRef = useRef<Set<string>>(new Set());
   const clipVideoRef = useRef<HTMLVideoElement | null>(null);
   const batchCancelledRef = useRef<boolean>(false);
 
@@ -285,12 +286,17 @@ export function MediaConverterModule() {
           });
         }
 
+        activeItemIdsRef.current.add(item.id);
         if (
           opfsSupported &&
           (opfsAlwaysStage || item.file.size >= OPFS_AUTO_THRESHOLD_BYTES)
         ) {
           stageFileInOpfs(item.file)
             .then((staged) => {
+              if (!activeItemIdsRef.current.has(item.id)) {
+                void staged.cleanup();
+                return;
+              }
               opfsHandlesRef.current.set(item.id, staged);
               setItems((prev) =>
                 prev.map((it) =>
@@ -816,6 +822,9 @@ export function MediaConverterModule() {
   };
 
   const handleRemoveItem = (id: string) => {
+    activeItemIdsRef.current.delete(id);
+    abortControllersRef.current.get(id)?.abort();
+    abortControllersRef.current.delete(id);
     const staged = opfsHandlesRef.current.get(id);
     if (staged) {
       void staged.cleanup();
@@ -835,6 +844,7 @@ export function MediaConverterModule() {
 
   const handleClearAll = () => {
     batchCancelledRef.current = true;
+    activeItemIdsRef.current.clear();
     abortControllersRef.current.forEach((c) => c.abort());
     abortControllersRef.current.clear();
     opfsHandlesRef.current.forEach((h) => void h.cleanup());

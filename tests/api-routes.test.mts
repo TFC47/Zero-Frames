@@ -103,4 +103,17 @@ test("Next.js Route Handlers (/api/image/convert, /api/media/convert, /api/gif/f
   assert.equal(mp4Res.status, 200);
   assert.equal(mp4Res.headers.get("Content-Type"), "video/mp4");
   assert.ok((await mp4Res.arrayBuffer()).byteLength > 200);
+
+  // 5. POST /api/media/convert with malformed crop JSON returns 400 cleanly
+  const badCropForm = new FormData();
+  badCropForm.append("file", new File([gifBytes], "anim.gif", { type: "image/gif" }));
+  badCropForm.append("targetFormat", "mp4");
+  badCropForm.append("crop", "{bad-json");
+  const badCropRes = await postMediaConvert(
+    new Request("http://localhost:3000/api/media/convert", {
+      method: "POST",
+      body: badCropForm,
+    })
+  );
+  assert.equal(badCropRes.status, 400);
 });

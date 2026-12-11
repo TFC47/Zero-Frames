@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Code2, Layers, Search, Sparkles, X } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
 import { TOOL_LANDING_CATALOG } from "@/lib/seo/toolLandingCatalog";
+import { useModalFocusTrap } from "@/lib/ui/useModalFocusTrap";
 
 export interface CommandPaletteModalProps {
   tools: ToolNavMeta[];
@@ -51,13 +52,12 @@ export function CommandPaletteModal({
   onClose,
 }: CommandPaletteModalProps) {
   const router = useRouter();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
 
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+  useModalFocusTrap(true, dialogRef, onClose, inputRef);
 
   const entries = useMemo<PaletteEntry[]>(() => {
     const q = query.trim().toLowerCase();
@@ -135,7 +135,11 @@ export function CommandPaletteModal({
       aria-modal="true"
       aria-label="Quick Tool and Workflow Switcher"
     >
-      <div className="animate-zf-scale-in w-full max-w-2xl bg-[#060606] border border-cyan-400/45 rounded-2xl overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="animate-zf-scale-in w-full max-w-2xl bg-[#060606] border border-cyan-400/45 rounded-2xl overflow-hidden shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+      >
         {/* Search Header */}
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/10 bg-black/80">
           <Search className="w-4 h-4 text-cyan-400 shrink-0" />

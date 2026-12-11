@@ -122,9 +122,9 @@ export function QueueItemCard<TMeta = Record<string, unknown>>({
           </div>
 
           {item.status === "error" && item.errorMessage && (
-            <p className="mt-1 text-xs text-white/90 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-cyan-400" />
-              <span className="truncate">{item.errorMessage}</span>
+            <p className="mt-1 text-xs text-white/90 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-cyan-400 mt-0.5" />
+              <span className="break-words leading-snug">{item.errorMessage}</span>
             </p>
           )}
         </div>

@@ -4,6 +4,7 @@ import {
   type ResizeMode,
   type TargetImageFormat,
 } from "@/lib/image/convertImageServer";
+import { checkServerUploadBudget } from "@/lib/runtime/serverUploadGuard";
 
 export const runtime = "nodejs";
 
@@ -20,6 +21,9 @@ const VALID_FORMATS = new Set<TargetImageFormat>([
 
 export async function POST(request: Request) {
   try {
+    const precheck = checkServerUploadBudget(request);
+    if (precheck) return precheck;
+
     const formData = await request.formData();
     const file = formData.get("file");
     if (!file || !(file instanceof File)) {
@@ -28,6 +32,8 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    const sizeCheck = checkServerUploadBudget(request, file.size);
+    if (sizeCheck) return sizeCheck;
 
     const rawFormat = String(formData.get("targetFormat") || "webp").toLowerCase();
     if (!VALID_FORMATS.has(rawFormat as TargetImageFormat)) {

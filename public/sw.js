@@ -87,11 +87,12 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Only cache same-origin GET assets/pages; skip /api/* routes
+  // Only cache same-origin GET assets/pages; skip /api/* and /sw.js itself
   if (
     event.request.method !== "GET" ||
     url.origin !== self.location.origin ||
-    url.pathname.startsWith("/api/")
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/sw.js"
   ) {
     return;
   }

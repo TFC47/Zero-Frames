@@ -12,6 +12,7 @@ import {
   Trash2,
   Receipt,
   FileSpreadsheet,
+  XCircle,
 } from "lucide-react";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import {
@@ -67,15 +68,38 @@ export function OcrModule() {
   // Batch Invoice / Receipt -> CSV / JSON (#4)
   const [invoiceRecords, setInvoiceRecords] = useState<ExtractedInvoiceRecord[]>([]);
   const activeWorkerRef = useRef<{ terminate: () => Promise<unknown> } | null>(null);
+  const activeRunIdRef = useRef<number>(0);
+  const cancelRequestedRef = useRef<boolean>(false);
+  const unmountedRef = useRef<boolean>(false);
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
+      cancelRequestedRef.current = true;
+      activeRunIdRef.current += 1;
       if (activeWorkerRef.current) {
         activeWorkerRef.current.terminate().catch(() => undefined);
         activeWorkerRef.current = null;
       }
     };
   }, []);
+
+  const handleCancelOcr = async () => {
+    cancelRequestedRef.current = true;
+    activeRunIdRef.current += 1;
+    const worker = activeWorkerRef.current;
+    activeWorkerRef.current = null;
+    if (worker) {
+      await worker.terminate().catch(() => undefined);
+    }
+    if (!unmountedRef.current) {
+      setIsRunning(false);
+      setProgressPct(0);
+      setStageText("");
+      setErrorMsg("OCR processing cancelled.");
+    }
+  };
 
   const formatOcrError = (err: unknown): string => {
     const raw = err instanceof Error ? err.message : String(err || "Local OCR recognition failed.");
@@ -94,20 +118,35 @@ export function OcrModule() {
 
   const runBatchInvoiceExtract = async (files: File[]) => {
     if (files.length === 0) return;
+    const nonEmpty = files.filter((f) => f.size > 0);
+    if (nonEmpty.length === 0) {
+      setErrorMsg("Selected file(s) are empty (0 bytes) and cannot be parsed.");
+      return;
+    }
+
+    const runId = ++activeRunIdRef.current;
+    cancelRequestedRef.current = false;
+    const isCancelled = () =>
+      cancelRequestedRef.current ||
+      unmountedRef.current ||
+      activeRunIdRef.current !== runId;
+
     setIsRunning(true);
     setErrorMsg(null);
     setProgressPct(5);
-    setStageText(`Parsing ${files.length} invoice(s) / receipt(s)...`);
+    setStageText(`Parsing ${nonEmpty.length} invoice(s) / receipt(s)...`);
 
     const results: ExtractedInvoiceRecord[] = [];
     let worker: Awaited<ReturnType<(typeof import("tesseract.js"))["createWorker"]>> | null =
       null;
 
     const getOcrWorker = async () => {
+      if (isCancelled()) throw new Error("OCR cancelled");
       if (!worker) {
         const { createWorker } = await import("tesseract.js");
-        worker = await createWorker(language, undefined, {
+        const created = await createWorker(language, undefined, {
           logger: (m) => {
+            if (isCancelled()) return;
             if (typeof m.progress === "number" && m.status) {
               if (m.status.includes("loading") || m.status.includes("initializing")) {
                 setStageText(
@@ -117,16 +156,24 @@ export function OcrModule() {
             }
           },
         });
+        if (isCancelled()) {
+          await (created as { terminate: () => Promise<unknown> })
+            .terminate()
+            .catch(() => undefined);
+          throw new Error("OCR cancelled");
+        }
+        worker = created;
         activeWorkerRef.current = worker as { terminate: () => Promise<unknown> };
       }
       return worker;
     };
 
     try {
-      for (let i = 0; i < files.length; i++) {
-        const f = files[i];
-        setStageText(`Reading ${f.name} (${i + 1}/${files.length})...`);
-        setProgressPct(Math.round(((i + 0.4) / files.length) * 95));
+      for (let i = 0; i < nonEmpty.length; i++) {
+        if (isCancelled()) break;
+        const f = nonEmpty[i];
+        setStageText(`Reading ${f.name} (${i + 1}/${nonEmpty.length})...`);
+        setProgressPct(Math.round(((i + 0.4) / nonEmpty.length) * 95));
 
         let combinedText = "";
         const isPdf =
@@ -134,10 +181,11 @@ export function OcrModule() {
 
         if (isPdf) {
           const bytes = new Uint8Array(await f.arrayBuffer());
-          const proxy = await loadPdfDocumentProxy(bytes);
+          const proxy = await loadPdfDocumentProxy(bytes, f.name);
           try {
             const pageTexts: string[] = [];
             for (let p = 0; p < Math.min(proxy.numPages, 5); p++) {
+              if (isCancelled()) break;
               const directText = await extractPdfPageText(proxy, p);
               if (directText.length >= 25) {
                 pageTexts.push(directText);
@@ -174,24 +222,46 @@ export function OcrModule() {
           combinedText = ocrRes.data.text;
         }
 
-        results.push(extractStructuredInvoice(combinedText, f.name));
+        if (!isCancelled()) {
+          results.push(extractStructuredInvoice(combinedText, f.name));
+        }
       }
 
-      setInvoiceRecords((prev) => [...prev, ...results]);
-      setProgressPct(100);
-      setStageText(`Extracted ${results.length} structured invoice record(s).`);
+      if (!isCancelled()) {
+        setInvoiceRecords((prev) => [...prev, ...results]);
+        setProgressPct(100);
+        setStageText(`Extracted ${results.length} structured invoice record(s).`);
+      }
     } catch (err) {
-      setErrorMsg(formatOcrError(err));
+      if (!isCancelled()) {
+        setErrorMsg(formatOcrError(err));
+      }
     } finally {
       if (worker) {
         await (worker as { terminate: () => Promise<unknown> }).terminate().catch(() => undefined);
-        activeWorkerRef.current = null;
+        if (activeWorkerRef.current === (worker as { terminate: () => Promise<unknown> })) {
+          activeWorkerRef.current = null;
+        }
       }
-      setIsRunning(false);
+      if (!unmountedRef.current && activeRunIdRef.current === runId) {
+        setIsRunning(false);
+      }
     }
   };
 
   const runOcrPipeline = async (file: File, lang: string) => {
+    if (file.size === 0) {
+      setErrorMsg(`${file.name}: File is empty (0 bytes) and cannot be processed.`);
+      return;
+    }
+
+    const runId = ++activeRunIdRef.current;
+    cancelRequestedRef.current = false;
+    const isCancelled = () =>
+      cancelRequestedRef.current ||
+      unmountedRef.current ||
+      activeRunIdRef.current !== runId;
+
     setIsRunning(true);
     setErrorMsg(null);
     setProgressPct(4);
@@ -206,9 +276,9 @@ export function OcrModule() {
 
     try {
       const { createWorker } = await import("tesseract.js");
-      worker = await createWorker(lang, undefined, {
+      const created = await createWorker(lang, undefined, {
         logger: (m) => {
-          if (typeof m.progress !== "number") return;
+          if (isCancelled() || typeof m.progress !== "number") return;
           if (m.status === "loading tesseract core" || m.status === "initializing tesseract") {
             const p = Math.max(4, Math.min(14, Math.round(4 + m.progress * 10)));
             setProgressPct(p);
@@ -222,6 +292,13 @@ export function OcrModule() {
           }
         },
       });
+      if (isCancelled()) {
+        await (created as { terminate: () => Promise<unknown> })
+          .terminate()
+          .catch(() => undefined);
+        return;
+      }
+      worker = created;
       activeWorkerRef.current = worker as { terminate: () => Promise<unknown> };
       const pageInputs: {
         blob: Blob;
@@ -237,9 +314,10 @@ export function OcrModule() {
       if (isPdf) {
         setStageText("Rasterizing PDF pages at 144 DPI for OCR...");
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const proxy = await loadPdfDocumentProxy(bytes);
+        const proxy = await loadPdfDocumentProxy(bytes, file.name);
         try {
           for (let i = 0; i < proxy.numPages; i++) {
+            if (isCancelled()) break;
             setProgressPct(Math.min(25, Math.round(((i + 1) / proxy.numPages) * 20)));
             const rendered = await renderPdfPageToBlob(proxy, i, {
               scale: 2,
@@ -281,6 +359,7 @@ export function OcrModule() {
       let totalConf = 0;
 
       for (let idx = 0; idx < pageInputs.length; idx++) {
+        if (isCancelled()) break;
         const page = pageInputs[idx];
         setStageText(
           `Running OCR on page ${idx + 1} of ${pageInputs.length}...`
@@ -290,6 +369,7 @@ export function OcrModule() {
         );
 
         const res = await worker.recognize(page.blob, undefined, { blocks: true });
+        if (isCancelled()) break;
         const words: OcrPageOutput["words"] = [];
         for (const block of res.data.blocks ?? []) {
           for (const para of block.paragraphs ?? []) {
@@ -317,29 +397,37 @@ export function OcrModule() {
         totalConf += res.data.confidence;
       }
 
-      const combinedText = outputs
-        .map((p) =>
-          outputs.length > 1 ? `--- Page ${p.pageIndex} ---\n${p.text}` : p.text
-        )
-        .join("\n\n");
+      if (!isCancelled()) {
+        const combinedText = outputs
+          .map((p) =>
+            outputs.length > 1 ? `--- Page ${p.pageIndex} ---\n${p.text}` : p.text
+          )
+          .join("\n\n");
 
-      setOcrPages(outputs);
-      setExtractedText(combinedText);
-      setAvgConfidence(
-        outputs.length > 0 ? Math.round(totalConf / outputs.length) : 0
-      );
-      setProgressPct(100);
-      setStageText(`Completed OCR across ${outputs.length} page(s).`);
+        setOcrPages(outputs);
+        setExtractedText(combinedText);
+        setAvgConfidence(
+          outputs.length > 0 ? Math.round(totalConf / outputs.length) : 0
+        );
+        setProgressPct(100);
+        setStageText(`Completed OCR across ${outputs.length} page(s).`);
+      }
     } catch (err) {
-      setErrorMsg(formatOcrError(err));
+      if (!isCancelled()) {
+        setErrorMsg(formatOcrError(err));
+      }
     } finally {
       if (worker) {
         await (worker as { terminate: () => Promise<unknown> })
           .terminate()
           .catch(() => undefined);
-        activeWorkerRef.current = null;
+        if (activeWorkerRef.current === (worker as { terminate: () => Promise<unknown> })) {
+          activeWorkerRef.current = null;
+        }
       }
-      setIsRunning(false);
+      if (!unmountedRef.current && activeRunIdRef.current === runId) {
+        setIsRunning(false);
+      }
     }
   };
 
@@ -452,12 +540,22 @@ export function OcrModule() {
 
           {isRunning && (
             <div className="bg-[#060606] border border-cyan-400/40 rounded-2xl p-4 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-white flex items-center gap-2">
-                  <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
-                  {stageText}
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-white flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
+                  <span className="truncate">{stageText}</span>
                 </span>
-                <span className="font-mono text-cyan-300">{progressPct}%</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-cyan-300">{progressPct}%</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelOcr()}
+                    className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/20 text-white/85 hover:border-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Cancel
+                  </button>
+                </div>
               </div>
               <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
                 <div
@@ -699,12 +797,22 @@ export function OcrModule() {
 
         {isRunning && (
           <div className="bg-[#060606] border border-cyan-400/40 rounded-2xl p-4 space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-white flex items-center gap-2">
-                <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
-                {stageText || "Processing OCR..."}
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-white flex items-center gap-2 min-w-0">
+                <Loader2 className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
+                <span className="truncate">{stageText || "Processing OCR..."}</span>
               </span>
-              <span className="font-mono text-cyan-300">{progressPct}%</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="font-mono text-cyan-300">{progressPct}%</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCancelOcr()}
+                  className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/20 text-white/85 hover:border-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  Cancel
+                </button>
+              </div>
             </div>
             <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
               <div

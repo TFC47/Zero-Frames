@@ -10,6 +10,10 @@ import {
   splitPdfIntoSinglePages,
   type EditablePdfPage,
 } from "@/lib/pdf/pdfEngine";
+import {
+  formatPdfLoadError,
+  validatePdfBytes,
+} from "@/lib/pdf/pdfValidation";
 
 async function makeSamplePdf(pageCount: number, label: string): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -228,4 +232,34 @@ test("PDF Engine sanitizes non-WinAnsi Unicode text without crashing and selecti
   );
   const check = await PDFDocument.load(selectivelyFlattened);
   assert.equal(check.getPageCount(), 2);
+});
+
+test("PDF validation rejects 0-byte files, renamed non-PDF files, and formats encrypted PDF errors cleanly", () => {
+  assert.throws(
+    () => validatePdfBytes(new Uint8Array(0), "empty.pdf"),
+    /empty \(0 bytes\)/i
+  );
+
+  const fakeTxtAsPdf = new TextEncoder().encode("This is plain text renamed to .pdf");
+  assert.throws(
+    () => validatePdfBytes(fakeTxtAsPdf, "notes.pdf"),
+    /%PDF-/
+  );
+
+  assert.doesNotThrow(() =>
+    validatePdfBytes(new TextEncoder().encode("%PDF-1.7\n1 0 obj\n"), "valid.pdf")
+  );
+
+  const pwErr = formatPdfLoadError(
+    { name: "PasswordException", message: "No password given" },
+    "bank.pdf"
+  );
+  assert.match(pwErr.message, /password-protected or encrypted/i);
+  assert.match(pwErr.message, /bank\.pdf/);
+
+  const corruptErr = formatPdfLoadError(
+    new Error("InvalidPDFException: Invalid PDF structure"),
+    "broken.pdf"
+  );
+  assert.match(corruptErr.message, /corrupted or is not a valid PDF/i);
 });

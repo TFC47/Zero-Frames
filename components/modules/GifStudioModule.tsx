@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import ReactCrop, { type Crop, type PixelCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
 import {
@@ -18,6 +18,7 @@ import {
   GripVertical,
   XCircle,
   RotateCcw,
+  Lock,
 } from "lucide-react";
 import {
   buildGifFfmpegArgs,
@@ -27,6 +28,13 @@ import {
 } from "@/lib/ffmpeg/commandBuilder";
 import { getSharedWasmFfmpeg } from "@/lib/ffmpeg/wasmFfmpeg";
 import { isStaticOnlyMode } from "@/lib/runtime/staticMode";
+import {
+  canUseServerUpload,
+  getForceLocalOnlyServerSnapshot,
+  getForceLocalOnlySession,
+  setForceLocalOnlySession,
+  subscribeForceLocalOnly,
+} from "@/lib/runtime/uploadBudget";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { useObjectUrls } from "@/lib/memory/objectUrlManager";
 import {
@@ -57,6 +65,11 @@ export function GifStudioModule() {
   const [activeTab, setActiveTab] = useState<GifStudioTab>("video-to-gif");
   const [nativeAvailable, setNativeAvailable] = useState<boolean>(false);
   const [engineMode, setEngineMode] = useState<"hybrid" | "wasm">("hybrid");
+  const forceLocalOnly = useSyncExternalStore(
+    subscribeForceLocalOnly,
+    getForceLocalOnlySession,
+    getForceLocalOnlyServerSnapshot
+  );
 
   // Single-source state
   const [sourceFile, setSourceFile] = useState<File | null>(null);
@@ -101,7 +114,7 @@ export function GifStudioModule() {
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (isStaticOnlyMode()) return;
+    if (isStaticOnlyMode() || forceLocalOnly) return;
     fetch("/api/media/convert")
       .then((r) => r.json())
       .then((d) => {
@@ -110,6 +123,12 @@ export function GifStudioModule() {
         }
       })
       .catch(() => setNativeAvailable(false));
+  }, [forceLocalOnly]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -184,6 +203,10 @@ export function GifStudioModule() {
   const handleSingleSourceAccepted = (accepted: File[]) => {
     const file = accepted[0];
     if (!file) return;
+    if (file.size === 0) {
+      setErrorMsg(`${file.name}: File is empty (0 bytes) and cannot be processed.`);
+      return;
+    }
     clearOutput();
     if (sourceUrl) revokeUrl(sourceUrl);
     const url = createUrl(file);
@@ -199,7 +222,12 @@ export function GifStudioModule() {
 
   const handleFramesAccepted = (accepted: File[]) => {
     clearOutput();
-    const added: SequenceFrame[] = accepted.map((file) => ({
+    const valid = accepted.filter((file) => file.size > 0);
+    if (valid.length < accepted.length) {
+      setErrorMsg("Skipped 0-byte image frame(s) that could not be decoded.");
+    }
+    if (valid.length === 0) return;
+    const added: SequenceFrame[] = valid.map((file) => ({
       id: uid("frm"),
       file,
       previewUrl: createUrl(file),
@@ -242,10 +270,20 @@ export function GifStudioModule() {
     clearOutput();
     const controller = new AbortController();
     abortRef.current = controller;
-    const useServer = engineMode === "hybrid" && nativeAvailable;
+    const useServer =
+      !forceLocalOnly &&
+      !isStaticOnlyMode() &&
+      engineMode === "hybrid" &&
+      nativeAvailable;
     setIsProcessing(true);
     setProgress(10);
-    setStageText(useServer ? "Uploading to server FFmpeg..." : "Preparing FFmpeg WASM...");
+    setStageText(
+      forceLocalOnly
+        ? "100% Local Lock active — preparing FFmpeg WASM..."
+        : useServer
+          ? "Checking upload budget (≤ 4.0 MB Vercel limit)..."
+          : "Preparing FFmpeg WASM..."
+    );
     let ticker: ReturnType<typeof setInterval> | null = null;
 
     try {
@@ -254,7 +292,8 @@ export function GifStudioModule() {
 
         let blob: Blob;
         const totalBytes = frames.reduce((acc, f) => acc + f.file.size, 0);
-        if (!isStaticOnlyMode() && useServer && totalBytes <= 3.8 * 1024 * 1024) {
+        if (useServer && canUseServerUpload(totalBytes, forceLocalOnly)) {
+          setStageText("Uploading frames to server FFmpeg...");
           ticker = setInterval(
             () => setProgress((p) => Math.min(92, p + 8)),
             300
@@ -382,7 +421,8 @@ export function GifStudioModule() {
       };
 
       let blob: Blob;
-      if (!isStaticOnlyMode() && useServer && sourceFile.size <= 3.8 * 1024 * 1024) {
+      if (useServer && canUseServerUpload(sourceFile.size, forceLocalOnly)) {
+        setStageText("Uploading to server FFmpeg...");
         ticker = setInterval(() => setProgress((p) => Math.min(92, p + 8)), 300);
         try {
           const fd = new FormData();
@@ -538,6 +578,19 @@ export function GifStudioModule() {
               </button>
             </div>
           </div>
+
+          <label className="flex items-center justify-between gap-2 bg-black border border-white/10 rounded-xl px-3 py-2 cursor-pointer">
+            <span className="text-xs text-white/80 flex items-center gap-1.5">
+              <Lock className={`w-3.5 h-3.5 ${forceLocalOnly ? "text-cyan-400" : "text-white/50"}`} />
+              <span>Force 100% Local Mode (Zero API)</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={forceLocalOnly}
+              onChange={(e) => setForceLocalOnlySession(e.target.checked)}
+              className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
+            />
+          </label>
 
           {activeTab === "gif-to-video" && (
             <div className="space-y-2">
@@ -1033,7 +1086,7 @@ export function GifStudioModule() {
               onFilesAccepted={handleSingleSourceAccepted}
               multiple={false}
               maxSizeBytes={250 * 1024 * 1024}
-              limitNote="Up to 250 MB in-browser WASM (≤ 3.8 MB optional server in Turbo mode)"
+              limitNote="Up to 250 MB in-browser WASM (≤ 4.0 MB optional server under Vercel 4.5 MB limit)"
               accent="cyan"
               accept={
                 activeTab === "video-to-gif"

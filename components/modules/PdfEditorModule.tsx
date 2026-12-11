@@ -228,7 +228,7 @@ export function PdfEditorModule() {
         for (const file of accepted) {
           const bytes = new Uint8Array(await file.arrayBuffer());
           const docId = uid("pdfdoc");
-          const proxy = await loadPdfDocumentProxy(bytes);
+          const proxy = await loadPdfDocumentProxy(bytes, file.name);
           sourceDocsRef.current.set(docId, {
             id: docId,
             name: file.name,

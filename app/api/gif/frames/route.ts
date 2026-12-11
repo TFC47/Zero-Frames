@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
 import type { GifDitherMode } from "@/lib/ffmpeg/commandBuilder";
 import { assembleFramesToGifServer } from "@/lib/ffmpeg/serverFfmpeg";
+import { checkServerUploadBudget } from "@/lib/runtime/serverUploadGuard";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
+    const precheck = checkServerUploadBudget(request);
+    if (precheck) return precheck;
+
     const formData = await request.formData();
     const files = formData.getAll("frames").filter((f): f is File => f instanceof File);
     if (files.length === 0) {
@@ -14,6 +18,9 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
+    const sizeCheck = checkServerUploadBudget(request, totalBytes);
+    if (sizeCheck) return sizeCheck;
 
     const delaysRaw = formData.get("delays");
     let delays: number[] = [];

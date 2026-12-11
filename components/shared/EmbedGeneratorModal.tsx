@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { X, Code2, Copy, Check } from "lucide-react";
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
+import { useModalFocusTrap } from "@/lib/ui/useModalFocusTrap";
 
 export interface EmbedGeneratorModalProps {
   tools: ToolNavMeta[];
@@ -18,6 +19,10 @@ export function EmbedGeneratorModal({
   const [selectedTool, setSelectedTool] = useState<StudioToolId>(defaultTool);
   const [heightPx, setHeightPx] = useState<number>(760);
   const [copied, setCopied] = useState<boolean>(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useModalFocusTrap(true, dialogRef, onClose, closeBtnRef);
 
   const origin =
     typeof window !== "undefined"
@@ -43,7 +48,11 @@ export function EmbedGeneratorModal({
       aria-modal="true"
       aria-label="Embed Zero-Frames Widget"
     >
-      <div className="animate-zf-scale-in bg-[#060606] border border-cyan-400/45 rounded-2xl max-w-2xl w-full p-5 sm:p-6 space-y-5 shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="animate-zf-scale-in bg-[#060606] border border-cyan-400/45 rounded-2xl max-w-2xl w-full p-5 sm:p-6 space-y-5 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+      >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Code2 className="w-5 h-5 text-cyan-400" />
@@ -57,6 +66,7 @@ export function EmbedGeneratorModal({
             </div>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white"

@@ -7,6 +7,49 @@ import type { GifDitherMode } from "./commandBuilder";
 
 const DEFAULT_CORE_BYTES = 32_000_000;
 
+export interface WasmIsolationEnv {
+  crossOriginIsolated?: boolean;
+  hasSharedArrayBuffer?: boolean;
+}
+
+/**
+ * Safari/WebKit ignores `COEP: credentialless` (`crossOriginIsolated === false`).
+ * Only use the pthread multi-threaded WASM core when both `crossOriginIsolated`
+ * and `SharedArrayBuffer` are strictly available in the current scope.
+ */
+export function canUseMultiThreadedWasm(env?: WasmIsolationEnv): boolean {
+  if (env) {
+    return Boolean(env.crossOriginIsolated) && Boolean(env.hasSharedArrayBuffer);
+  }
+  const scope = (typeof self !== "undefined" ? self : globalThis) as {
+    crossOriginIsolated?: boolean;
+  };
+  return (
+    Boolean(scope.crossOriginIsolated) && typeof SharedArrayBuffer !== "undefined"
+  );
+}
+
+export function selectWasmCorePaths(multiThreaded: boolean): {
+  mode: "multi-thread" | "single-thread";
+  coreURL: string;
+  wasmURL: string;
+  workerURL?: string;
+} {
+  if (multiThreaded) {
+    return {
+      mode: "multi-thread",
+      coreURL: "/vendor/ffmpeg-mt/ffmpeg-core.js",
+      wasmURL: "/vendor/ffmpeg-mt/ffmpeg-core.wasm",
+      workerURL: "/vendor/ffmpeg-mt/ffmpeg-core.worker.js",
+    };
+  }
+  return {
+    mode: "single-thread",
+    coreURL: "/vendor/ffmpeg/ffmpeg-core.js",
+    wasmURL: "/vendor/ffmpeg/ffmpeg-core.wasm",
+  };
+}
+
 async function fetchAssetToBlobUrl(
   url: string,
   mimeType: string,
@@ -210,16 +253,16 @@ export class WasmFfmpegRunner {
           undefined,
           signal
         );
-        const canMt =
-          typeof SharedArrayBuffer !== "undefined" &&
-          Boolean((globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated);
+        const canMt = canUseMultiThreadedWasm();
+        const mtPaths = selectWasmCorePaths(true);
+        const stPaths = selectWasmCorePaths(false);
 
         let loaded = false;
         if (canMt) {
           try {
             const [coreURL, wasmURL, workerURL] = await Promise.all([
               fetchAssetToBlobUrl(
-                "/vendor/ffmpeg-mt/ffmpeg-core.js",
+                mtPaths.coreURL,
                 "text/javascript",
                 "FFmpeg MT core",
                 pendingUrls,
@@ -227,7 +270,7 @@ export class WasmFfmpegRunner {
                 signal
               ),
               fetchAssetToBlobUrl(
-                "/vendor/ffmpeg-mt/ffmpeg-core.wasm",
+                mtPaths.wasmURL,
                 "application/wasm",
                 "FFmpeg MT WASM (~32 MB)",
                 pendingUrls,
@@ -235,7 +278,7 @@ export class WasmFfmpegRunner {
                 signal
               ),
               fetchAssetToBlobUrl(
-                "/vendor/ffmpeg-mt/ffmpeg-core.worker.js",
+                mtPaths.workerURL!,
                 "text/javascript",
                 "FFmpeg MT pthread worker",
                 pendingUrls,
@@ -257,23 +300,23 @@ export class WasmFfmpegRunner {
           try {
             const [coreURL, wasmURL] = await Promise.all([
               fetchAssetToBlobUrl(
-                "/vendor/ffmpeg/ffmpeg-core.js",
+                stPaths.coreURL,
                 "text/javascript",
-                "FFmpeg core",
+                "FFmpeg single-thread core",
                 pendingUrls,
                 undefined,
                 signal
               ),
               fetchAssetToBlobUrl(
-                "/vendor/ffmpeg/ffmpeg-core.wasm",
+                stPaths.wasmURL,
                 "application/wasm",
-                "FFmpeg WASM (~32 MB)",
+                "FFmpeg single-thread WASM (~32 MB)",
                 pendingUrls,
                 reportWasmDownload,
                 signal
               ),
             ]);
-            onStage?.(25, "Initializing FFmpeg WASM runtime...");
+            onStage?.(25, "Initializing safe single-threaded FFmpeg WASM...");
             await instance.load({ classWorkerURL, coreURL, wasmURL });
           } catch (localErr) {
             if (signal?.aborted) throw new Error("Conversion cancelled");

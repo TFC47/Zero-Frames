@@ -27,6 +27,7 @@ import { parsePageRanges } from "@/lib/pdf/pdfEngine";
 import { formatBytes, getBaseFilename, triggerDownload, uid } from "@/lib/utils/formatters";
 import { resolveEncodedImageExtension } from "@/lib/image/convertImageClient";
 import { createBatchZip } from "@/lib/zip/batchZip";
+import { useModalFocusTrap } from "@/lib/ui/useModalFocusTrap";
 
 type OutputImageFormat = "png" | "jpeg" | "webp";
 type SelectionMode = "all" | "selected" | "range";
@@ -84,6 +85,15 @@ export function PdfToImageModule() {
   const [isZipping, setIsZipping] = useState<boolean>(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [previewPageId, setPreviewPageId] = useState<string | null>(null);
+  const previewDialogRef = useRef<HTMLDivElement | null>(null);
+  const previewCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closePreviewModal = useCallback(() => setPreviewPageId(null), []);
+  useModalFocusTrap(
+    Boolean(previewPageId),
+    previewDialogRef,
+    closePreviewModal,
+    previewCloseBtnRef
+  );
 
   useEffect(() => {
     window.dispatchEvent(
@@ -124,7 +134,7 @@ export function PdfToImageModule() {
 
         for (const file of accepted) {
           const bytes = new Uint8Array(await file.arrayBuffer());
-          const proxy = await loadPdfDocumentProxy(bytes);
+          const proxy = await loadPdfDocumentProxy(bytes, file.name);
           const docId = uid("pdf2img");
           const baseName = getBaseFilename(file.name) || "document";
 
@@ -761,8 +771,19 @@ export function PdfToImageModule() {
 
       {/* Rendered Page Zoom Preview Modal */}
       {previewPage && (previewPage.outputUrl || previewPage.thumbUrl) && (
-        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-4">
-          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full p-5 space-y-4 shadow-2xl animate-zf-scale-in">
+        <div
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-4"
+          onClick={closePreviewModal}
+        >
+          <div
+            ref={previewDialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${previewPage.docName} — Page ${previewPage.pageNumber} Preview`}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl animate-zf-scale-in focus:outline-none"
+          >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-base font-semibold text-white truncate">
@@ -776,7 +797,10 @@ export function PdfToImageModule() {
                 )}
               </div>
               <button
-                onClick={() => setPreviewPageId(null)}
+                ref={previewCloseBtnRef}
+                type="button"
+                aria-label="Close page preview"
+                onClick={closePreviewModal}
                 className="p-1.5 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white shrink-0"
               >
                 <X className="w-4 h-4" />

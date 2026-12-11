@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Play,
   Sliders,
@@ -19,6 +19,7 @@ import {
   FolderInput,
   FolderOutput,
   HardDrive,
+  Lock,
   Zap,
 } from "lucide-react";
 import ReactCrop, { type PercentCrop } from "react-image-crop";
@@ -58,6 +59,15 @@ import {
   writeBlobToFolder,
 } from "@/lib/storage/folderBatch";
 import { isStaticOnlyMode } from "@/lib/runtime/staticMode";
+import {
+  canUseServerUpload,
+  getForceLocalOnlyServerSnapshot,
+  getForceLocalOnlySession,
+  setForceLocalOnlySession,
+  subscribeForceLocalOnly,
+  VERCEL_SAFE_UPLOAD_BYTES,
+} from "@/lib/runtime/uploadBudget";
+import { useModalFocusTrap } from "@/lib/ui/useModalFocusTrap";
 import { DropzoneCard } from "@/components/shared/DropzoneCard";
 import { QueueItemCard } from "@/components/shared/QueueItemCard";
 import { useObjectUrls } from "@/lib/memory/objectUrlManager";
@@ -120,6 +130,11 @@ export function MediaConverterModule() {
   const [items, setItems] = useState<QueueItem<MediaItemMeta>[]>([]);
   const [targetFormat, setTargetFormat] = useState<MediaFormat>("mp3");
   const [engineMode, setEngineMode] = useState<"hybrid" | "gpu" | "wasm">("hybrid");
+  const forceLocalOnly = useSyncExternalStore(
+    subscribeForceLocalOnly,
+    getForceLocalOnlySession,
+    getForceLocalOnlyServerSnapshot
+  );
   const [nativeAvailable, setNativeAvailable] = useState<boolean>(false);
   const [webcodecsCaps, setWebcodecsCaps] =
     useState<WebCodecsCapabilityReport | null>(null);
@@ -168,9 +183,18 @@ export function MediaConverterModule() {
   const activeItemIdsRef = useRef<Set<string>>(new Set());
   const clipVideoRef = useRef<HTMLVideoElement | null>(null);
   const batchCancelledRef = useRef<boolean>(false);
+  const previewDialogRef = useRef<HTMLDivElement | null>(null);
+  const previewCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closePreviewModal = useCallback(() => setPreviewItem(null), []);
+  useModalFocusTrap(
+    Boolean(previewItem && previewItem.outputUrl),
+    previewDialogRef,
+    closePreviewModal,
+    previewCloseBtnRef
+  );
 
   useEffect(() => {
-    if (!isStaticOnlyMode()) {
+    if (!isStaticOnlyMode() && !forceLocalOnly) {
       fetch("/api/media/convert")
         .then((r) => r.json())
         .then((data) => {
@@ -196,13 +220,19 @@ export function MediaConverterModule() {
       .catch(() => {});
 
     const opfsMap = opfsHandlesRef.current;
+    const controllers = abortControllersRef.current;
+    const activeIds = activeItemIdsRef.current;
     return () => {
+      batchCancelledRef.current = true;
+      controllers.forEach((c) => c.abort());
+      controllers.clear();
+      activeIds.clear();
       opfsMap.forEach((h) => {
         void h.cleanup();
       });
       opfsMap.clear();
     };
-  }, []);
+  }, [forceLocalOnly]);
 
   const probeMediaDimensions = useCallback((file: File, url: string) => {
     return new Promise<{
@@ -540,10 +570,19 @@ export function MediaConverterModule() {
         audioFadeOutSec <= 0 &&
         (engineMode === "gpu" ||
           (engineMode === "hybrid" &&
-            !nativeAvailable &&
-            sourceFile.size > 3.8 * 1024 * 1024));
+            (!nativeAvailable ||
+              forceLocalOnly ||
+              sourceFile.size > VERCEL_SAFE_UPLOAD_BYTES)));
 
-      const useServer = !isStaticOnlyMode() && engineMode === "hybrid" && nativeAvailable;
+      const serverEligible =
+        !forceLocalOnly &&
+        !isStaticOnlyMode() &&
+        engineMode === "hybrid" &&
+        nativeAvailable;
+      const useServer =
+        serverEligible && canUseServerUpload(sourceFile.size, forceLocalOnly);
+      const exceededVercelCap =
+        serverEligible && sourceFile.size > VERCEL_SAFE_UPLOAD_BYTES;
 
       setItems((prev) =>
         prev.map((it) =>
@@ -560,7 +599,9 @@ export function MediaConverterModule() {
                     ? "Transcoding (WebCodecs GPU)..."
                     : useServer
                       ? "Transcoding (Native FFmpeg)..."
-                      : "Transcoding (FFmpeg WASM)...",
+                      : exceededVercelCap
+                        ? "Over 4.0 MB Vercel limit — transcoding locally in WASM..."
+                        : "Transcoding (FFmpeg WASM)...",
               }
             : it
         )
@@ -569,6 +610,9 @@ export function MediaConverterModule() {
       let progressTimer: ReturnType<typeof setInterval> | null = null;
 
       try {
+        if (sourceFile.size === 0) {
+          throw new Error(`${sourceFile.name} is empty (0 bytes).`);
+        }
         let outBlob: Blob;
         let outExt: string = targetFormat;
 
@@ -617,7 +661,7 @@ export function MediaConverterModule() {
             );
             outBlob = await runViaWasm(item, controller.signal);
           }
-        } else if (useServer && sourceFile.size <= 3.8 * 1024 * 1024) {
+        } else if (useServer) {
           progressTimer = setInterval(() => {
             setItems((prev) =>
               prev.map((it) =>
@@ -786,6 +830,7 @@ export function MediaConverterModule() {
       createUrl,
       enableVisualCrop,
       engineMode,
+      forceLocalOnly,
       fps,
       nativeAvailable,
       outputDirHandle,
@@ -811,15 +856,6 @@ export function MediaConverterModule() {
       })
     );
   }, [items.length]);
-
-  useEffect(() => {
-    if (!previewItem) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPreviewItem(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [previewItem]);
 
   const handleConvertAll = async () => {
     const pending = items.filter((it) => it.status !== "processing");
@@ -944,6 +980,19 @@ export function MediaConverterModule() {
               </button>
             </div>
           </div>
+
+          <label className="flex items-center justify-between gap-2 bg-black border border-white/10 rounded-xl px-3 py-2 cursor-pointer">
+            <span className="text-xs text-white/80 flex items-center gap-1.5">
+              <Lock className={`w-3.5 h-3.5 ${forceLocalOnly ? "text-cyan-400" : "text-white/50"}`} />
+              <span>Force 100% Local Mode (Zero API)</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={forceLocalOnly}
+              onChange={(e) => setForceLocalOnlySession(e.target.checked)}
+              className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
+            />
+          </label>
 
           {/* Audio Formats */}
           <div className="space-y-2">
@@ -1371,11 +1420,13 @@ export function MediaConverterModule() {
             ) : (
               <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             )}
-            {engineMode === "gpu" && webcodecsCaps?.supported
-              ? `${webcodecsCaps.summary} active for in-browser hardware encoding.`
-              : engineMode === "hybrid" && nativeAvailable
-                ? "Hybrid active: stateless ≤3.8 MB server FFmpeg, >3.8 MB uses local WASM/GPU."
-                : "Browser WASM active: @ffmpeg/ffmpeg worker (zero server upload)."}
+            {forceLocalOnly || isStaticOnlyMode()
+              ? "Local Privacy Lock active: zero /api/* network calls (WASM / WebCodecs GPU only)."
+              : engineMode === "gpu" && webcodecsCaps?.supported
+                ? `${webcodecsCaps.summary} active for in-browser hardware encoding.`
+                : engineMode === "hybrid" && nativeAvailable
+                  ? "Hybrid active: stateless ≤4.0 MB (Vercel 4.5 MB limit) server FFmpeg, >4.0 MB uses local WASM/GPU."
+                  : "Browser WASM active: @ffmpeg/ffmpeg worker (zero server upload)."}
           </p>
         </div>
 
@@ -1387,7 +1438,7 @@ export function MediaConverterModule() {
             multiple
             compact={items.length > 0}
             maxSizeBytes={500 * 1024 * 1024}
-            limitNote="Realistic WASM cap: 500 MB (WebCodecs GPU handles larger MP4/WebM streams; ≤ 3.8 MB optional server)"
+            limitNote="Realistic WASM cap: 500 MB (WebCodecs GPU handles larger MP4/WebM streams; ≤ 4.0 MB Vercel limit)"
             accent="cyan"
             title={
               items.length > 0
@@ -1695,14 +1746,16 @@ export function MediaConverterModule() {
       {previewItem && previewItem.outputUrl && (
         <div
           className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-3 sm:p-4"
-          onClick={() => setPreviewItem(null)}
+          onClick={closePreviewModal}
         >
           <div
+            ref={previewDialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Output Media Preview"
             onClick={(e) => e.stopPropagation()}
-            className="bg-[#060606] border border-white/15 rounded-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in"
+            className="bg-[#060606] border border-white/15 rounded-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in focus:outline-none"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -1715,9 +1768,10 @@ export function MediaConverterModule() {
                 </p>
               </div>
               <button
+                ref={previewCloseBtnRef}
                 type="button"
                 aria-label="Close playback preview"
-                onClick={() => setPreviewItem(null)}
+                onClick={closePreviewModal}
                 className="p-1.5 rounded-lg shrink-0 bg-white/5 border border-white/15 text-white/70 hover:text-white"
               >
                 <X className="w-4 h-4" />

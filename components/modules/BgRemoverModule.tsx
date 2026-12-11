@@ -21,6 +21,7 @@ import {
   Play,
   Archive,
   Box,
+  XCircle,
 } from "lucide-react";
 import {
   applyBrushSegmentToAlpha,
@@ -473,6 +474,30 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
   const [isBatchRunning, setIsBatchRunning] = useState<boolean>(false);
   const [isZipping, setIsZipping] = useState<boolean>(false);
   const batchCancelledRef = useRef<boolean>(false);
+  const activeSegRunIdRef = useRef<number>(0);
+  const unmountedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      batchCancelledRef.current = true;
+      activeSegRunIdRef.current += 1;
+    };
+  }, []);
+
+  const handleCancelSegmentation = () => {
+    activeSegRunIdRef.current += 1;
+    setIsSegmenting(false);
+    setStagePct(0);
+    setStageText("");
+    setErrorMsg("AI background segmentation cancelled.");
+  };
+
+  const handleCancelBatch = () => {
+    batchCancelledRef.current = true;
+    setIsBatchRunning(false);
+  };
 
   // Composited canvas & split-slider snapshot URL
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -610,6 +635,15 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
 
   const runAiSegmentation = useCallback(
     async (fileToProcess: File, model: AiModelChoice) => {
+      if (fileToProcess.size === 0) {
+        setErrorMsg(`${fileToProcess.name}: File is empty (0 bytes) and cannot be processed.`);
+        return;
+      }
+
+      const runId = ++activeSegRunIdRef.current;
+      const isCancelled = () =>
+        unmountedRef.current || activeSegRunIdRef.current !== runId;
+
       setIsSegmenting(true);
       setErrorMsg(null);
       setStagePct(5);
@@ -624,10 +658,12 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
           edgeShift,
           decontaminate,
           onStage: (pct, text) => {
+            if (isCancelled()) return;
             setStagePct(pct);
             setStageText(text);
           },
         });
+        if (isCancelled()) return;
 
         origImageElementRef.current = res.imgEl;
         setImgWidth(res.width);
@@ -642,6 +678,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
         setHasMask(true);
         setStagePct(100);
       } catch (err) {
+        if (isCancelled()) return;
         const raw =
           err instanceof Error
             ? err.message
@@ -651,7 +688,9 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
           : raw;
         setErrorMsg(friendly);
       } finally {
-        setIsSegmenting(false);
+        if (!unmountedRef.current && activeSegRunIdRef.current === runId) {
+          setIsSegmenting(false);
+        }
       }
     },
     [decontaminate, edgeShift, featherRadius, guidedRadius]
@@ -709,6 +748,7 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
           edgeShift,
           decontaminate,
           onStage: (pct, text) => {
+            if (batchCancelledRef.current || unmountedRef.current) return;
             setBatchItems((prev) =>
               prev.map((it) =>
                 it.id === item.id ? { ...it, progress: pct, statusText: text } : it
@@ -716,6 +756,18 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
             );
           },
         });
+        if (batchCancelledRef.current || unmountedRef.current) {
+          if (!unmountedRef.current) {
+            setBatchItems((prev) =>
+              prev.map((it) =>
+                it.id === item.id
+                  ? { ...it, status: "cancelled", progress: 0, statusText: "Cancelled" }
+                  : it
+              )
+            );
+          }
+          return;
+        }
 
         const canvas = renderFramedCutoutCanvas({
           origRgba: seg.origRgba,
@@ -1268,24 +1320,26 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={handleRunBatch}
-              disabled={batchItems.length === 0 || isBatchRunning}
-              className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
-            >
-              {isBatchRunning ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Processing Batch AI Cutouts...</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Run Batch Cutout ({batchItems.length})</span>
-                </>
-              )}
-            </button>
+            {isBatchRunning ? (
+              <button
+                type="button"
+                onClick={handleCancelBatch}
+                className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-white/5 border border-cyan-400/50 text-cyan-300 hover:bg-white/10 flex items-center justify-center gap-2"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>Cancel Batch Cutouts</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleRunBatch}
+                disabled={batchItems.length === 0}
+                className="w-full py-3 px-4 rounded-xl font-semibold text-sm bg-cyan-400 text-black hover:bg-cyan-300 disabled:opacity-35 flex items-center justify-center gap-2"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Run Batch Cutout ({batchItems.length})</span>
+              </button>
+            )}
           </div>
 
           <div className="lg:col-span-8 space-y-4">
@@ -1932,6 +1986,14 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
                     style={{ width: `${stagePct}%` }}
                   />
                 </div>
+                <button
+                  type="button"
+                  onClick={handleCancelSegmentation}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-white/5 border border-white/20 text-white hover:border-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1.5"
+                >
+                  <XCircle className="w-4 h-4" />
+                  Cancel AI Cutout
+                </button>
               </div>
             ) : viewMode === "split" && sourceUrl && compositedUrl ? (
               <BeforeAfterSlider

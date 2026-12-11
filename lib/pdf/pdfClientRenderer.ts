@@ -1,6 +1,7 @@
 "use client";
 
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { formatPdfLoadError, validatePdfBytes } from "./pdfValidation";
 
 const MAX_MOBILE_SAFE_CANVAS_PIXELS = 12_500_000;
 
@@ -87,12 +88,19 @@ export async function getPdfJs() {
 }
 
 export async function loadPdfDocumentProxy(
-  pdfBytes: Uint8Array
+  pdfBytes: Uint8Array,
+  label?: string
 ): Promise<PDFDocumentProxy> {
+  validatePdfBytes(pdfBytes, label);
   const pdfjs = await getPdfJs();
   // IMPORTANT: pass a .slice() copy so pdf.js worker transfer never detaches caller's ArrayBuffer
   const loadingTask = pdfjs.getDocument({ data: pdfBytes.slice() });
-  return loadingTask.promise;
+  try {
+    return await loadingTask.promise;
+  } catch (err) {
+    await loadingTask.destroy().catch(() => undefined);
+    throw formatPdfLoadError(err, label);
+  }
 }
 
 export async function disposePdfDocumentProxy(
@@ -197,6 +205,9 @@ export async function renderPdfPageToBlob(
 export async function normalizeImageFileForPdf(
   file: File
 ): Promise<{ bytes: Uint8Array; mimeType: "image/png" | "image/jpeg"; width: number; height: number }> {
+  if (file.size === 0) {
+    throw new Error(`${file.name} is empty (0 bytes)`);
+  }
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {

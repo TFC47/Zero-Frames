@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   Film,
@@ -27,7 +27,13 @@ import {
 import type { StudioToolId, ToolNavMeta } from "@/types/studio";
 import type { SeoToolEntry } from "@/lib/seo/toolLandingCatalog";
 import { detectBrowserCapabilities } from "@/lib/runtime/deviceProfile";
-import { PwaRegister } from "@/components/pwa/PwaRegister";
+import {
+  PWA_INSTALL_REQUEST_EVENT,
+  PWA_STATUS_EVENT,
+  PwaRegister,
+  type PwaStatusSnapshot,
+} from "@/components/pwa/PwaRegister";
+import { useModalFocusTrap } from "@/lib/ui/useModalFocusTrap";
 import { EmbedGeneratorModal } from "@/components/shared/EmbedGeneratorModal";
 import { CommandPaletteModal } from "@/components/shared/CommandPaletteModal";
 import { HeroSection } from "./HeroSection";
@@ -157,6 +163,24 @@ const getFallbackNoticeSnapshot = () =>
   detectBrowserCapabilities().fallbackNotice;
 const getServerFallbackNotice = () => null;
 
+const DEFAULT_PWA_STATUS: PwaStatusSnapshot = {
+  isOnline: true,
+  swReady: false,
+  canInstall: false,
+};
+const subscribePwaStatus = (callback: () => void) => {
+  window.addEventListener(PWA_STATUS_EVENT, callback);
+  return () => window.removeEventListener(PWA_STATUS_EVENT, callback);
+};
+const getPwaStatusSnapshot = (): PwaStatusSnapshot => {
+  if (typeof window === "undefined") return DEFAULT_PWA_STATUS;
+  return (
+    (window as Window & { __zfPwaStatus?: PwaStatusSnapshot }).__zfPwaStatus ??
+    DEFAULT_PWA_STATUS
+  );
+};
+const getServerPwaStatus = () => DEFAULT_PWA_STATUS;
+
 export function StudioShell({
   activeTool,
   onSelectTool,
@@ -168,6 +192,15 @@ export function StudioShell({
   const [showEmbedModal, setShowEmbedModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [dismissedCapNotice, setDismissedCapNotice] = useState(false);
+  const mobileDrawerRef = useRef<HTMLElement | null>(null);
+  const mobileCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closeMobileMenu = useCallback(() => setMobileMenuOpen(false), []);
+  useModalFocusTrap(mobileMenuOpen, mobileDrawerRef, closeMobileMenu, mobileCloseBtnRef);
+  const pwaStatus = useSyncExternalStore(
+    subscribePwaStatus,
+    getPwaStatusSnapshot,
+    getServerPwaStatus
+  );
   const browserFallbackNotice = useSyncExternalStore(
     emptySubscribe,
     getFallbackNoticeSnapshot,
@@ -177,14 +210,6 @@ export function StudioShell({
   const currentMeta =
     STUDIO_TOOLS.find((t) => t.id === activeTool) ?? STUDIO_TOOLS[0];
   const ActiveToolIcon = TOOL_ICONS[currentMeta.id];
-
-  useEffect(() => {
-    document.body.style.overflow =
-      mobileMenuOpen || showCommandPalette || showEmbedModal ? "hidden" : "";
-    return () => {
-      document.body.style.overflow = "";
-    };
-  }, [mobileMenuOpen, showCommandPalette, showEmbedModal]);
 
   useEffect(() => {
     const onScroll = () => {
@@ -397,7 +422,14 @@ export function StudioShell({
             onClick={() => setMobileMenuOpen(false)}
             className="fixed inset-0 bg-black/80 backdrop-blur-sm animate-zf-backdrop"
           />
-          <aside className="fixed inset-y-0 left-0 w-[86vw] max-w-sm bg-black border-r border-white/15 flex flex-col p-4 pb-6 overflow-hidden animate-zf-drawer">
+          <aside
+            ref={mobileDrawerRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mobile navigation menu"
+            className="fixed inset-y-0 left-0 w-[86vw] max-w-sm bg-black border-r border-white/15 flex flex-col p-4 pb-6 overflow-hidden animate-zf-drawer focus:outline-none"
+          >
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10 shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-cyan-400 flex items-center justify-center shrink-0">
@@ -408,6 +440,8 @@ export function StudioShell({
                 </span>
               </div>
               <button
+                ref={mobileCloseBtnRef}
+                type="button"
                 onClick={() => setMobileMenuOpen(false)}
                 className="p-2 rounded-lg bg-white/5 border border-white/15 text-white"
                 aria-label="Close menu"
@@ -463,6 +497,31 @@ export function StudioShell({
             </div>
 
             <div className="shrink-0 pt-3 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2 px-1 pb-1 text-xs font-mono text-white/70">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      pwaStatus.isOnline ? "bg-cyan-400" : "bg-white/60"
+                    }`}
+                  />
+                  {!pwaStatus.isOnline
+                    ? "Offline Mode"
+                    : pwaStatus.swReady
+                      ? "Offline Ready (PWA)"
+                      : "Local Engine Ready"}
+                </span>
+                {pwaStatus.canInstall && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.dispatchEvent(new Event(PWA_INSTALL_REQUEST_EVENT));
+                    }}
+                    className="px-2 py-0.5 rounded bg-cyan-400/15 border border-cyan-400/40 text-cyan-300 font-semibold hover:bg-cyan-400 hover:text-black transition-colors"
+                  >
+                    Install App
+                  </button>
+                )}
+              </div>
               <Link
                 href="/privacy"
                 onClick={() => setMobileMenuOpen(false)}

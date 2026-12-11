@@ -406,6 +406,11 @@ export async function upscaleImageFileClient(
     const fmtInfo = MIME_BY_FORMAT[fmtKey] ?? MIME_BY_FORMAT.png;
     const quality = Math.max(0.1, Math.min(1, options.quality ?? 0.94));
     const blob = await canvasToBlob(outCanvas, fmtInfo.mime, quality);
+    if (fmtKey === "avif" && blob.type !== "image/avif") {
+      throw new Error(
+        "Native browser AVIF encoding is unavailable for local 2x/4x upscaling in this browser. Choose WEBP or PNG instead."
+      );
+    }
     const resolved = resolveEncodedImageExtension(fmtInfo.ext, blob.type);
 
     return {

@@ -15,6 +15,11 @@ import {
   convertGifBufferServer,
   convertMediaBufferServer,
 } from "@/lib/ffmpeg/serverFfmpeg";
+import {
+  canUseMultiThreadedWasm,
+  selectWasmCorePaths,
+} from "@/lib/ffmpeg/wasmFfmpeg";
+import { detectBrowserCapabilities } from "@/lib/runtime/deviceProfile";
 
 const execFileAsync = promisify(execFile);
 
@@ -196,4 +201,83 @@ test("GIF Studio converts Video->GIF (trim+crop+2-pass), Images->GIF, GIF->MP4/W
     String.fromCharCode(...seqGif.buffer.subarray(0, 6)),
     "GIF89a"
   );
+});
+
+test("Safari / non-isolated fallback selects single-threaded FFmpeg WASM core when crossOriginIsolated = false", () => {
+  // 1. Explicit env simulation
+  assert.equal(
+    canUseMultiThreadedWasm({ crossOriginIsolated: false, hasSharedArrayBuffer: true }),
+    false
+  );
+  assert.equal(
+    canUseMultiThreadedWasm({ crossOriginIsolated: true, hasSharedArrayBuffer: false }),
+    false
+  );
+  assert.equal(
+    canUseMultiThreadedWasm({ crossOriginIsolated: true, hasSharedArrayBuffer: true }),
+    true
+  );
+
+  // 2. Core asset path selection for ST fallback vs MT
+  const stPaths = selectWasmCorePaths(false);
+  assert.equal(stPaths.mode, "single-thread");
+  assert.equal(stPaths.coreURL, "/vendor/ffmpeg/ffmpeg-core.js");
+  assert.equal(stPaths.wasmURL, "/vendor/ffmpeg/ffmpeg-core.wasm");
+  assert.equal(stPaths.workerURL, undefined);
+
+  const mtPaths = selectWasmCorePaths(true);
+  assert.equal(mtPaths.mode, "multi-thread");
+  assert.equal(mtPaths.coreURL, "/vendor/ffmpeg-mt/ffmpeg-core.js");
+  assert.equal(mtPaths.workerURL, "/vendor/ffmpeg-mt/ffmpeg-core.worker.js");
+
+  // 3. Global scope + detectBrowserCapabilities() simulation (crossOriginIsolated = false)
+  const g = globalThis as Record<string, unknown>;
+  const origIsolatedDesc = Object.getOwnPropertyDescriptor(g, "crossOriginIsolated");
+  const origWindowDesc = Object.getOwnPropertyDescriptor(g, "window");
+
+  try {
+    Object.defineProperty(g, "crossOriginIsolated", {
+      value: false,
+      configurable: true,
+      writable: true,
+    });
+    assert.equal(canUseMultiThreadedWasm(), false);
+    assert.equal(selectWasmCorePaths(canUseMultiThreadedWasm()).mode, "single-thread");
+
+    Object.defineProperty(g, "window", {
+      value: {
+        crossOriginIsolated: false,
+        SharedArrayBuffer: g.SharedArrayBuffer,
+        navigator: {
+          hardwareConcurrency: 4,
+          userAgent:
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+        },
+        document: {
+          createElement: () => ({ toDataURL: () => "" }),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const caps = detectBrowserCapabilities();
+    assert.equal(caps.sharedArrayBuffer, false);
+    assert.equal(caps.hasFallbackNotice, true);
+    assert.ok(
+      caps.fallbackNotice && /single-threaded WASM fallback/i.test(caps.fallbackNotice),
+      "Expected actionable single-threaded fallback notice when crossOriginIsolated = false"
+    );
+  } finally {
+    if (origIsolatedDesc) {
+      Object.defineProperty(g, "crossOriginIsolated", origIsolatedDesc);
+    } else {
+      delete g.crossOriginIsolated;
+    }
+    if (origWindowDesc) {
+      Object.defineProperty(g, "window", origWindowDesc);
+    } else {
+      delete g.window;
+    }
+  }
 });

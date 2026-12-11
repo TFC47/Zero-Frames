@@ -55,7 +55,7 @@ export function DropzoneCard({
       const onlyTypeErr =
         rej.errors.length > 0 &&
         rej.errors.every((e) => e.code === "file-invalid-type");
-      const sizeOk = rej.file.size <= maxSizeBytes;
+      const sizeOk = rej.file.size > 0 && rej.file.size <= maxSizeBytes;
 
       // Mobile OS pickers often report empty or generic MIME types for valid files
       if (onlyTypeErr && sizeOk && extWithDot && allowedExts.has(extWithDot)) {
@@ -65,7 +65,19 @@ export function DropzoneCard({
       }
     }
 
-    let finalAccepted = [...accepted, ...recovered];
+    const combined = [...accepted, ...recovered];
+    const nonEmptyAccepted = combined.filter((file) => {
+      if (file.size === 0) {
+        realRejections.push({
+          file,
+          errors: [{ code: "file-too-small", message: "File is empty (0 bytes)" }],
+        });
+        return false;
+      }
+      return true;
+    });
+
+    let finalAccepted = nonEmptyAccepted;
     if (!multiple && finalAccepted.length > 1) {
       finalAccepted = [finalAccepted[0]];
     } else if (
@@ -79,7 +91,10 @@ export function DropzoneCard({
 
     if (realRejections.length > 0) {
       const first = realRejections[0];
-      const reason = first.errors[0]?.message || "Unsupported file format";
+      const reason =
+        first.file.size === 0
+          ? "File is empty (0 bytes) and cannot be processed"
+          : first.errors[0]?.message || "Unsupported file format";
       setErrorMsg(
         finalAccepted.length > 0
           ? `Skipped ${realRejections.length} file(s): ${first.file.name} (${reason})`
@@ -99,6 +114,7 @@ export function DropzoneCard({
     accept,
     multiple,
     maxFiles,
+    minSize: 1,
     maxSize: maxSizeBytes,
     disabled,
   });
@@ -158,7 +174,12 @@ export function DropzoneCard({
               <AlertCircle className="w-3.5 h-3.5 shrink-0 text-cyan-400" />
               {errorMsg}
             </span>
-            <button onClick={() => setErrorMsg(null)} className="text-white/70 hover:text-white">
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              aria-label="Dismiss file error"
+              className="text-white/70 hover:text-white"
+            >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -279,7 +300,9 @@ export function DropzoneCard({
             {errorMsg}
           </span>
           <button
+            type="button"
             onClick={() => setErrorMsg(null)}
+            aria-label="Dismiss file error"
             className="p-1 rounded hover:bg-white/10 text-white/75 hover:text-white"
           >
             <X className="w-3.5 h-3.5" />

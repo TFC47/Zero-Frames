@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Play,
   Archive,
@@ -38,6 +38,14 @@ import {
   writeBlobToFolder,
 } from "@/lib/storage/folderBatch";
 import { isStaticOnlyMode } from "@/lib/runtime/staticMode";
+import {
+  canUseServerUpload,
+  getForceLocalOnlyServerSnapshot,
+  getForceLocalOnlySession,
+  setForceLocalOnlySession,
+  subscribeForceLocalOnly,
+} from "@/lib/runtime/uploadBudget";
+import { useModalFocusTrap } from "@/lib/ui/useModalFocusTrap";
 import {
   getAdaptiveDeviceProfile,
   probeBatteryEcoState,
@@ -77,8 +85,6 @@ const OUTPUT_FORMATS: {
   { id: "bmp", label: "BMP", desc: "Uncompressed 24/32-bit bitmap" },
   { id: "ico", label: "ICO", desc: "Multi-res favicon & app icon" },
 ];
-
-const SERVER_UPLOAD_SAFE_BYTES = 3.8 * 1024 * 1024;
 
 const ACCEPTED_IMAGE_TYPES = {
   "image/jpeg": [".jpg", ".jpeg"],
@@ -129,12 +135,25 @@ export function ImageConverterModule() {
   const [scalePercent, setScalePercent] = useState<number>(75);
   const [lockAspectRatio, setLockAspectRatio] = useState<boolean>(true);
   const [stripExif, setStripExif] = useState<boolean>(true);
-  const [forceLocalOnly, setForceLocalOnly] = useState<boolean>(false);
+  const forceLocalOnly = useSyncExternalStore(
+    subscribeForceLocalOnly,
+    getForceLocalOnlySession,
+    getForceLocalOnlyServerSnapshot
+  );
 
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
   const [inspectItem, setInspectItem] = useState<QueueItem<ImageItemMeta> | null>(
     null
+  );
+  const inspectDialogRef = useRef<HTMLDivElement | null>(null);
+  const inspectCloseRef = useRef<HTMLButtonElement | null>(null);
+  const closeInspectModal = useCallback(() => setInspectItem(null), []);
+  useModalFocusTrap(
+    Boolean(inspectItem && inspectItem.inputUrl && inspectItem.outputUrl),
+    inspectDialogRef,
+    closeInspectModal,
+    inspectCloseRef
   );
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -162,6 +181,8 @@ export function ImageConverterModule() {
           img.onerror = async () => {
             try {
               const decoded = await decodeImageFileClient(file);
+              decoded.canvas.width = 0;
+              decoded.canvas.height = 0;
               const previewUrl = createUrl(decoded.previewBlob);
               revokeUrl(fallbackUrl);
               resolve({ url: previewUrl, w: decoded.width, h: decoded.height });
@@ -173,7 +194,7 @@ export function ImageConverterModule() {
         });
       }
 
-      if (!isStaticOnlyMode() && file.size <= SERVER_UPLOAD_SAFE_BYTES) {
+      if (!isStaticOnlyMode() && canUseServerUpload(file.size, forceLocalOnly)) {
         try {
           const fd = new FormData();
           fd.append("file", file);
@@ -198,6 +219,8 @@ export function ImageConverterModule() {
 
       try {
         const decoded = await decodeImageFileClient(file);
+        decoded.canvas.width = 0;
+        decoded.canvas.height = 0;
         const previewUrl = createUrl(decoded.previewBlob);
         revokeUrl(fallbackUrl);
         return { url: previewUrl, w: decoded.width, h: decoded.height };
@@ -205,7 +228,7 @@ export function ImageConverterModule() {
         return { url: fallbackUrl };
       }
     },
-    [createUrl, revokeUrl]
+    [createUrl, forceLocalOnly, revokeUrl]
   );
 
   const handleFilesAccepted = useCallback(
@@ -400,7 +423,11 @@ export function ImageConverterModule() {
               const effResizeMode: ResizeMode =
                 effScale !== undefined ? "percent" : resizeMode;
 
-              if (!forceLocalOnly && !isStaticOnlyMode() && (targetFormat === "avif" || targetFormat === "tiff")) {
+              if (
+                !isStaticOnlyMode() &&
+                (targetFormat === "avif" || targetFormat === "tiff") &&
+                canUseServerUpload(item.file.size, forceLocalOnly)
+              ) {
                 const fd = new FormData();
                 fd.append("file", item.file);
                 fd.append("targetFormat", targetFormat);
@@ -454,7 +481,7 @@ export function ImageConverterModule() {
               : createUrl(solved.artifact.previewBlob);
           extraStatusText = `${solved.metBudget ? "Fit" : "Min"} ${formatBytes(solved.bytes)} · Q${Math.round(solved.qualityUsed * 100)}%`;
         } else {
-          if (!forceLocalOnly && !isStaticOnlyMode() && item.file.size <= SERVER_UPLOAD_SAFE_BYTES) {
+          if (!isStaticOnlyMode() && canUseServerUpload(item.file.size, forceLocalOnly)) {
             try {
               const fd = new FormData();
               fd.append("file", item.file);
@@ -491,7 +518,10 @@ export function ImageConverterModule() {
               outBlob = await res.blob();
               usedServer = true;
 
-              if (outExt === "tiff") {
+              if (
+                outExt === "tiff" &&
+                canUseServerUpload(outBlob.size, forceLocalOnly)
+              ) {
                 const previewFd = new FormData();
                 previewFd.append(
                   "file",
@@ -502,6 +532,7 @@ export function ImageConverterModule() {
                 const prevRes = await fetch("/api/image/convert", {
                   method: "POST",
                   body: previewFd,
+                  signal: controller.signal,
                 }).catch(() => null);
                 if (prevRes && prevRes.ok) {
                   displayUrl = createUrl(await prevRes.blob());
@@ -635,22 +666,24 @@ export function ImageConverterModule() {
     ]
   );
 
-  React.useEffect(() => {
+  useEffect(() => {
+    const controllers = abortControllersRef.current;
+    const activeIds = activeItemIdsRef.current;
+    return () => {
+      batchCancelledRef.current = true;
+      controllers.forEach((c) => c.abort());
+      controllers.clear();
+      activeIds.clear();
+    };
+  }, []);
+
+  useEffect(() => {
     window.dispatchEvent(
       new CustomEvent("zf:tool-dirty", {
         detail: { tool: "image-converter", dirty: items.length > 0 },
       })
     );
   }, [items.length]);
-
-  React.useEffect(() => {
-    if (!inspectItem) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setInspectItem(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [inspectItem]);
 
   const handleConvertAll = async () => {
     const toProcess = items.filter((it) => it.status !== "processing");
@@ -745,7 +778,7 @@ export function ImageConverterModule() {
                 ? "Super-Res 2×/4×"
                 : forceLocalOnly || isStaticOnlyMode()
                   ? "100% Browser Local"
-                  : "Hybrid (≤3.8MB)"}
+                  : "Hybrid (≤4.0MB)"}
             </span>
           </div>
 
@@ -908,6 +941,27 @@ export function ImageConverterModule() {
             <p className="text-xs text-white/45">
               {OUTPUT_FORMATS.find((f) => f.id === targetFormat)?.desc}
             </p>
+            {(forceLocalOnly || isStaticOnlyMode()) &&
+              (targetFormat === "avif" || targetFormat === "tiff") && (
+                <div className="rounded-lg border border-cyan-400/35 bg-[#081216] px-2.5 py-2 text-xs text-white/80 leading-relaxed">
+                  {targetFormat === "avif" ? (
+                    <span>
+                      <strong className="text-cyan-300">Local AVIF:</strong> Uses
+                      native Canvas <code className="text-cyan-300">image/avif</code>{" "}
+                      encoding (Chrome/Firefox). Browsers without native AVIF
+                      encoding (such as older Safari/WebKit) show an explicit error
+                      instead of uploading or exporting a different format.
+                    </span>
+                  ) : (
+                    <span>
+                      <strong className="text-cyan-300">Local TIFF:</strong> Encodes
+                      lossless RGBA TIFF in pure TypeScript and decodes Uncompressed,
+                      PackBits &amp; Deflate TIFF locally. CMYK/JPEG-compressed TIFFs
+                      require turning off Force Local Mode (≤ 4.0 MB).
+                    </span>
+                  )}
+                </div>
+              )}
           </div>
 
           {/* Quality / Compression Slider */}
@@ -1183,14 +1237,14 @@ export function ImageConverterModule() {
                     Force 100% Local Browser Mode
                   </span>
                   <span className="text-xs text-white/60">
-                    Bypass ≤ 3.8 MB server accelerator; zero network uploads
+                    Bypass ≤ 4.0 MB server accelerator; zero network uploads
                   </span>
                 </div>
               </div>
               <input
                 type="checkbox"
                 checked={forceLocalOnly}
-                onChange={(e) => setForceLocalOnly(e.target.checked)}
+                onChange={(e) => setForceLocalOnlySession(e.target.checked)}
                 className="w-4 h-4 accent-cyan-400 rounded cursor-pointer"
               />
             </label>
@@ -1236,7 +1290,7 @@ export function ImageConverterModule() {
             multiple
             compact={items.length > 0}
             maxSizeBytes={50 * 1024 * 1024}
-            limitNote="Up to 50 MB per image · > 3.8 MB runs locally in Canvas (toggle Force Local for 0 server requests)"
+            limitNote="Up to 50 MB per image · > 4.0 MB (Vercel 4.5 MB limit) runs locally in Canvas"
             accent="cyan"
             title={
               items.length > 0
@@ -1401,14 +1455,16 @@ export function ImageConverterModule() {
       {inspectItem && inspectItem.inputUrl && inspectItem.outputUrl && (
         <div
           className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-3 sm:p-4"
-          onClick={() => setInspectItem(null)}
+          onClick={closeInspectModal}
         >
           <div
+            ref={inspectDialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Before and After Visual and Size Inspector"
             onClick={(e) => e.stopPropagation()}
-            className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in"
+            className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in focus:outline-none"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1421,9 +1477,10 @@ export function ImageConverterModule() {
                 </span>
               </div>
               <button
+                ref={inspectCloseRef}
                 type="button"
                 aria-label="Close inspector modal"
-                onClick={() => setInspectItem(null)}
+                onClick={closeInspectModal}
                 className="p-1.5 rounded-lg shrink-0 bg-white/5 border border-white/15 text-white/70 hover:text-white"
               >
                 <X className="w-4 h-4" />

@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { PenTool, Type, Upload, Eraser, Check, X, FileSignature } from "lucide-react";
 import { normalizeImageFileForPdf } from "@/lib/pdf/pdfClientRenderer";
+import { useModalFocusTrap } from "@/lib/ui/useModalFocusTrap";
 
 export interface SignatureResult {
   bytes: Uint8Array;
@@ -39,6 +40,11 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
 
   // Upload state
   const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const handleClose = useCallback(() => onClose(), [onClose]);
+  useModalFocusTrap(true, dialogRef, handleClose, closeBtnRef);
 
   useEffect(() => {
     if (tab !== "draw") return;
@@ -174,25 +180,19 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
     }
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   return (
     <div
       className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-3 sm:p-4"
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Add Digital Signature"
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#060606] border border-white/15 rounded-2xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in"
+        className="bg-[#060606] border border-white/15 rounded-2xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in focus:outline-none"
       >
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -200,6 +200,7 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
             Add Digital Signature
           </h3>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             aria-label="Close signature modal"

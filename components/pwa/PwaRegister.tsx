@@ -9,6 +9,18 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
+const OFFLINE_TOAST_SEEN_KEY = "zf:offline-toast-seen";
+const INSTALL_DISMISSED_KEY = "zf:install-dismissed";
+const INSTALL_DISMISSED_EVENT = "zf:install-dismissed-change";
+export const PWA_STATUS_EVENT = "zf:pwa-status";
+export const PWA_INSTALL_REQUEST_EVENT = "zf:request-pwa-install";
+
+export interface PwaStatusSnapshot {
+  isOnline: boolean;
+  swReady: boolean;
+  canInstall: boolean;
+}
+
 const subscribeOnline = (callback: () => void) => {
   window.addEventListener("online", callback);
   window.addEventListener("offline", callback);
@@ -22,10 +34,37 @@ const getOnlineSnapshot = () =>
   typeof navigator !== "undefined" ? navigator.onLine : true;
 const getServerOnlineSnapshot = () => true;
 
+const subscribeInstallDismissed = (callback: () => void) => {
+  window.addEventListener(INSTALL_DISMISSED_EVENT, callback);
+  window.addEventListener("storage", callback);
+  return () => {
+    window.removeEventListener(INSTALL_DISMISSED_EVENT, callback);
+    window.removeEventListener("storage", callback);
+  };
+};
+
+const getInstallDismissedSnapshot = () => {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(INSTALL_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+const getServerInstallDismissedSnapshot = () => false;
+
+function publishPwaStatus(detail: PwaStatusSnapshot) {
+  if (typeof window === "undefined") return;
+  (window as Window & { __zfPwaStatus?: PwaStatusSnapshot }).__zfPwaStatus =
+    detail;
+  window.dispatchEvent(new CustomEvent<PwaStatusSnapshot>(PWA_STATUS_EVENT, { detail }));
+}
+
 /**
  * Registers the Zero-Frames PWA Service Worker (#1), tracks offline connectivity,
- * surfaces a 1-click Install App pill when eligible, and forwards mobile Web Share
- * Target payloads (`/?shared=1`) into the active tool via `zf:shared-files`.
+ * surfaces a brief auto-dismissing Offline Ready toast and dismissible Install pill
+ * without overlapping mobile tool controls, emits status into the mobile drawer,
+ * and forwards mobile Web Share Target payloads (`/?shared=1`) into `zf:shared-files`.
  */
 export function PwaRegister() {
   const isOnline = useSyncExternalStore(
@@ -33,13 +72,29 @@ export function PwaRegister() {
     getOnlineSnapshot,
     getServerOnlineSnapshot
   );
+  const installDismissed = useSyncExternalStore(
+    subscribeInstallDismissed,
+    getInstallDismissedSnapshot,
+    getServerInstallDismissedSnapshot
+  );
   const [installPrompt, setInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const [swReady, setSwReady] = useState(false);
+  const [showOfflineToast, setShowOfflineToast] = useState(false);
+  const [offlineBannerDismissed, setOfflineBannerDismissed] = useState(false);
   const [sharedBannerCount, setSharedBannerCount] = useState(0);
 
   useEffect(() => {
+    publishPwaStatus({
+      isOnline,
+      swReady,
+      canInstall: Boolean(installPrompt),
+    });
+  }, [isOnline, swReady, installPrompt]);
+
+  useEffect(() => {
     let active = true;
+    let offlineToastTimer: number | null = null;
 
     if (typeof window === "undefined") return;
 
@@ -55,7 +110,19 @@ export function PwaRegister() {
       navigator.serviceWorker
         .register("/sw.js")
         .then(() => {
-          if (active) setSwReady(true);
+          if (!active) return;
+          setSwReady(true);
+          try {
+            if (!window.sessionStorage.getItem(OFFLINE_TOAST_SEEN_KEY)) {
+              window.sessionStorage.setItem(OFFLINE_TOAST_SEEN_KEY, "1");
+              setShowOfflineToast(true);
+              offlineToastTimer = window.setTimeout(() => {
+                if (active) setShowOfflineToast(false);
+              }, 4000);
+            }
+          } catch {
+            // Ignore sessionStorage restrictions
+          }
           scheduleIdleVendorPrewarm();
         })
         .catch(() => {
@@ -104,11 +171,28 @@ export function PwaRegister() {
       })();
     }
 
+    const installPromptRef = { current: installPrompt };
+    const onInstallRequest = () => {
+      const promptEv = installPromptRef.current;
+      if (promptEv) {
+        void promptEv.prompt().then(() => promptEv.userChoice).then((res) => {
+          if (res.outcome === "accepted") {
+            setInstallPrompt(null);
+          }
+        }).catch(() => setInstallPrompt(null));
+      }
+    };
+    window.addEventListener(PWA_INSTALL_REQUEST_EVENT, onInstallRequest);
+
     return () => {
       active = false;
+      if (offlineToastTimer !== null) {
+        window.clearTimeout(offlineToastTimer);
+      }
       window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener(PWA_INSTALL_REQUEST_EVENT, onInstallRequest);
     };
-  }, []);
+  }, [installPrompt]);
 
   const handleInstallClick = async () => {
     if (!installPrompt) return;
@@ -123,12 +207,29 @@ export function PwaRegister() {
     }
   };
 
-  if (!installPrompt && isOnline && !swReady && sharedBannerCount === 0) {
+  const handleDismissInstall = () => {
+    try {
+      window.localStorage.setItem(INSTALL_DISMISSED_KEY, "1");
+      window.dispatchEvent(new Event(INSTALL_DISMISSED_EVENT));
+    } catch {
+      // Ignore localStorage restrictions
+    }
+  };
+
+  const showOfflineStatusPill = !isOnline && !offlineBannerDismissed;
+  const showInstallPill = Boolean(installPrompt) && !installDismissed;
+
+  if (
+    !showInstallPill &&
+    !showOfflineStatusPill &&
+    !showOfflineToast &&
+    sharedBannerCount === 0
+  ) {
     return null;
   }
 
   return (
-    <div className="fixed bottom-20 md:bottom-5 left-4 z-40 flex flex-col items-start gap-2 pointer-events-none">
+    <div className="fixed top-20 right-4 z-40 flex flex-col items-end gap-2 max-w-[calc(100vw-2rem)] pointer-events-none">
       {sharedBannerCount > 0 && (
         <div className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-cyan-400/40 bg-[#081216] px-3.5 py-2 text-xs text-white shadow-xl">
           <Share2 className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
@@ -147,30 +248,56 @@ export function PwaRegister() {
         </div>
       )}
 
-      <div className="pointer-events-auto flex items-center gap-2">
-        {!isOnline && (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/90 px-3 py-1.5 text-xs font-medium text-white">
-            <WifiOff className="h-3.5 w-3.5 text-cyan-300" />
-            Offline Mode
-          </span>
-        )}
-        {isOnline && swReady && !installPrompt && (
-          <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/85 px-2.5 py-1 text-[11px] font-medium text-white/60">
-            <Wifi className="h-3 w-3 text-cyan-400" />
-            Offline Ready
-          </span>
-        )}
-        {installPrompt && (
+      {showOfflineStatusPill && (
+        <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/95 px-3 py-1.5 text-xs font-medium text-white shadow-lg">
+          <WifiOff className="h-3.5 w-3.5 text-cyan-300" />
+          <span>Offline Mode</span>
+          <button
+            type="button"
+            onClick={() => setOfflineBannerDismissed(true)}
+            className="text-white/55 hover:text-white"
+            aria-label="Dismiss offline notice"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {showOfflineToast && isOnline && swReady && (
+        <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-[#081216]/95 px-3 py-1.5 text-xs font-medium text-white shadow-lg">
+          <Wifi className="h-3.5 w-3.5 text-cyan-400" />
+          <span>Offline Ready</span>
+          <button
+            type="button"
+            onClick={() => setShowOfflineToast(false)}
+            className="text-white/55 hover:text-white"
+            aria-label="Dismiss offline ready toast"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {showInstallPill && (
+        <div className="pointer-events-auto inline-flex items-center rounded-full bg-cyan-400 text-black shadow-lg overflow-hidden">
           <button
             type="button"
             onClick={handleInstallClick}
-            className="inline-flex items-center gap-1.5 rounded-full bg-cyan-400 px-3.5 py-1.5 text-xs font-semibold text-black shadow-lg hover:bg-cyan-300 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 pl-3.5 pr-2 py-1.5 text-xs font-semibold hover:bg-cyan-300 transition-colors cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" />
-            Install App
+            <span>Install App</span>
           </button>
-        )}
-      </div>
+          <button
+            type="button"
+            onClick={handleDismissInstall}
+            aria-label="Dismiss install prompt"
+            className="px-2 py-1.5 border-l border-black/15 hover:bg-cyan-300 transition-colors cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

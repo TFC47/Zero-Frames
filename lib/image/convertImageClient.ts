@@ -13,6 +13,7 @@ import {
   isTiffBuffer,
 } from "@/lib/image/bmpIcoCodec";
 import { isStaticOnlyMode } from "@/lib/runtime/staticMode";
+import { canUseServerUpload, formatVercelLimitError } from "@/lib/runtime/uploadBudget";
 import { getFileExtension } from "@/lib/utils/formatters";
 
 export type ClientTargetImageFormat =
@@ -77,7 +78,10 @@ function canvasToBlob(
   });
 }
 
-async function decodeBlobToCanvas(blob: Blob): Promise<HTMLCanvasElement> {
+async function decodeBlobToCanvas(blob: Blob, label = "image"): Promise<HTMLCanvasElement> {
+  if (blob.size <= 0) {
+    throw new Error(`${label} is empty (0 bytes) and cannot be decoded.`);
+  }
   if (typeof createImageBitmap === "function") {
     try {
       const bitmap = await createImageBitmap(blob);
@@ -96,7 +100,12 @@ async function decodeBlobToCanvas(blob: Blob): Promise<HTMLCanvasElement> {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new window.Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Browser could not decode image"));
+      el.onerror = () =>
+        reject(
+          new Error(
+            `Could not decode ${label} — verify it is a valid image (not corrupted or renamed).`
+          )
+        );
       el.src = url;
     });
     return drawSourceToClampedCanvas(
@@ -164,6 +173,9 @@ export async function decodeImageFileClient(file: File): Promise<{
   height: number;
   previewBlob: Blob;
 }> {
+  if (file.size <= 0) {
+    throw new Error(`${file.name} is empty (0 bytes). Select a valid image file.`);
+  }
   const headerSlice = new Uint8Array(await file.slice(0, 64).arrayBuffer());
   const ext = getFileExtension(file.name);
   let canvas: HTMLCanvasElement;
@@ -177,14 +189,15 @@ export async function decodeImageFileClient(file: File): Promise<{
     const frame = decodeIcoLargestFrame(bytes);
     if (frame.kind === "png") {
       canvas = await decodeBlobToCanvas(
-        new Blob([new Uint8Array(frame.pngData)], { type: "image/png" })
+        new Blob([new Uint8Array(frame.pngData)], { type: "image/png" }),
+        file.name
       );
     } else {
       canvas = rgbaToCanvas(frame.image.data, frame.image.width, frame.image.height);
     }
   } else if (isTiffBuffer(headerSlice) || ext === "tif" || ext === "tiff") {
     try {
-      canvas = await decodeBlobToCanvas(file);
+      canvas = await decodeBlobToCanvas(file, file.name);
     } catch {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const decoded = await decodeTiffToRgba(bytes);
@@ -193,7 +206,7 @@ export async function decodeImageFileClient(file: File): Promise<{
   } else if (isHeicBuffer(headerSlice, file.name)) {
     try {
       // Safari/iOS decodes HEIC natively; Chrome/Android uses heic2any fallback
-      canvas = await decodeBlobToCanvas(file);
+      canvas = await decodeBlobToCanvas(file, file.name);
     } catch {
       const mod = await import("heic2any");
       const heic2any = mod.default;
@@ -202,10 +215,10 @@ export async function decodeImageFileClient(file: File): Promise<{
         toType: "image/png",
       });
       const pngBlob = Array.isArray(converted) ? converted[0] : converted;
-      canvas = await decodeBlobToCanvas(pngBlob);
+      canvas = await decodeBlobToCanvas(pngBlob, file.name);
     }
   } else {
-    canvas = await decodeBlobToCanvas(file);
+    canvas = await decodeBlobToCanvas(file, file.name);
   }
 
   const previewBlob =
@@ -402,11 +415,16 @@ export async function convertImageFileClient(
         };
       }
 
-      // Compact relay to server AVIF encoder (< 3.5 MB) when browser lacks native AVIF encoding
+      // Compact relay to server AVIF encoder (< 4.0 MB) when browser lacks native AVIF encoding
       const relayBlob =
         (await canvasToBlob(outCanvas, "image/webp", 0.92)) ||
         (await canvasToBlob(outCanvas, "image/png"));
-      if (!options.forceLocalOnly && !isStaticOnlyMode() && relayBlob && relayBlob.size <= 3.6 * 1024 * 1024) {
+      if (
+        !options.forceLocalOnly &&
+        !isStaticOnlyMode() &&
+        relayBlob &&
+        canUseServerUpload(relayBlob.size, options.forceLocalOnly)
+      ) {
         const fd = new FormData();
         fd.append("file", new File([relayBlob], "relay.webp", { type: relayBlob.type }));
         fd.append("targetFormat", "avif");
@@ -425,18 +443,33 @@ export async function convertImageFileClient(
           };
         }
       }
+      if (
+        !options.forceLocalOnly &&
+        !isStaticOnlyMode() &&
+        relayBlob &&
+        !canUseServerUpload(relayBlob.size, false)
+      ) {
+        throw new Error(
+          `Native browser AVIF encoding is unsupported here and ${formatVercelLimitError(relayBlob.size)}`
+        );
+      }
       throw new Error(
         options.forceLocalOnly
-          ? "Native browser AVIF export is unavailable here. Disable Force Local Mode or choose WEBP/PNG/JPEG."
+          ? "AVIF export blocked: this browser lacks native Canvas AVIF encoding while Force 100% Local Browser Mode is active. Disable Force Local Mode (≤ 4.0 MB server limit) or choose WEBP, PNG, or JPEG."
           : isStaticOnlyMode()
-            ? "AVIF encoding requires Chrome/Edge/Firefox with native Canvas AVIF export in static-only builds"
-            : "AVIF encoding is unavailable on this browser without server connectivity"
+            ? "AVIF encoding requires Chrome/Edge/Firefox with native Canvas AVIF export in static-only builds."
+            : "AVIF encoding is unavailable on this browser without server connectivity."
       );
     }
 
-    // TIFF: compact relay for server compression if allowed & small enough, otherwise Baseline RGBA TIFF locally
+    // TIFF: compact relay for server compression if allowed & <= 4.0 MB, otherwise Baseline RGBA TIFF locally
     const relayTiff = await canvasToBlob(outCanvas, "image/png");
-    if (!options.forceLocalOnly && !isStaticOnlyMode() && relayTiff && relayTiff.size <= 3.6 * 1024 * 1024) {
+    if (
+      !options.forceLocalOnly &&
+      !isStaticOnlyMode() &&
+      relayTiff &&
+      canUseServerUpload(relayTiff.size, options.forceLocalOnly)
+    ) {
       try {
         const fd = new FormData();
         fd.append("file", new File([relayTiff], "relay.png", { type: "image/png" }));

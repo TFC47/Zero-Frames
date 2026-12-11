@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import sharp from "sharp";
 import { POST as postImageConvert } from "@/app/api/image/convert/route";
 import {
@@ -7,6 +9,11 @@ import {
   POST as postMediaConvert,
 } from "@/app/api/media/convert/route";
 import { POST as postGifFrames } from "@/app/api/gif/frames/route";
+import {
+  canUseServerUpload,
+  VERCEL_SAFE_UPLOAD_BYTES,
+  VERCEL_SERVERLESS_LIMIT_BYTES,
+} from "@/lib/runtime/uploadBudget";
 
 test("Next.js Route Handlers (/api/image/convert, /api/media/convert, /api/gif/frames) process FormData end-to-end", async () => {
   // 1. Capabilities endpoint
@@ -116,4 +123,128 @@ test("Next.js Route Handlers (/api/image/convert, /api/media/convert, /api/gif/f
     })
   );
   assert.equal(badCropRes.status, 400);
+});
+
+test("All 3 API routes reject 0-byte (400) & >4.5MB Vercel payloads (413), and Force Local disables uploads", async () => {
+  assert.equal(canUseServerUpload(1024, true), false);
+  assert.equal(canUseServerUpload(VERCEL_SAFE_UPLOAD_BYTES, true), false);
+  assert.equal(canUseServerUpload(0, false), false);
+  assert.equal(canUseServerUpload(VERCEL_SAFE_UPLOAD_BYTES, false), true);
+  assert.equal(canUseServerUpload(VERCEL_SAFE_UPLOAD_BYTES + 1, false), false);
+
+  // 1. 0-byte upload rejection across all 3 API routes
+  const zeroImgFd = new FormData();
+  zeroImgFd.append("file", new File([], "empty.png", { type: "image/png" }));
+  zeroImgFd.append("targetFormat", "webp");
+  const zeroImgRes = await postImageConvert(
+    new Request("http://localhost:3000/api/image/convert", {
+      method: "POST",
+      body: zeroImgFd,
+    })
+  );
+  assert.equal(zeroImgRes.status, 400);
+
+  const zeroMediaFd = new FormData();
+  zeroMediaFd.append("file", new File([], "empty.mp4", { type: "video/mp4" }));
+  zeroMediaFd.append("targetFormat", "mp3");
+  const zeroMediaRes = await postMediaConvert(
+    new Request("http://localhost:3000/api/media/convert", {
+      method: "POST",
+      body: zeroMediaFd,
+    })
+  );
+  assert.equal(zeroMediaRes.status, 400);
+
+  const zeroGifFd = new FormData();
+  zeroGifFd.append("frames", new File([], "empty.png", { type: "image/png" }));
+  const zeroGifRes = await postGifFrames(
+    new Request("http://localhost:3000/api/gif/frames", {
+      method: "POST",
+      body: zeroGifFd,
+    })
+  );
+  assert.equal(zeroGifRes.status, 400);
+
+  // 2. Over Vercel 4.5 MB precheck & measured payload rejection (HTTP 413) across all 3 API routes
+  const overHeaderValue = String(Math.ceil(VERCEL_SERVERLESS_LIMIT_BYTES + 1024));
+  for (const [label, handler] of [
+    ["image", postImageConvert],
+    ["media", postMediaConvert],
+    ["gif", postGifFrames],
+  ] as const) {
+    const preRes = await handler(
+      new Request(`http://localhost:3000/api/${label}`, {
+        method: "POST",
+        headers: { "Content-Length": overHeaderValue },
+        body: new FormData(),
+      })
+    );
+    assert.equal(preRes.status, 413, `Expected 413 precheck for ${label}`);
+  }
+
+  const bigBytes = new Uint8Array(VERCEL_SAFE_UPLOAD_BYTES + 64 * 1024);
+  const bigImgFd = new FormData();
+  bigImgFd.append("file", new File([bigBytes], "huge.png", { type: "image/png" }));
+  bigImgFd.append("targetFormat", "webp");
+  const bigImgRes = await postImageConvert(
+    new Request("http://localhost:3000/api/image/convert", {
+      method: "POST",
+      body: bigImgFd,
+    })
+  );
+  assert.equal(bigImgRes.status, 413);
+
+  const bigMediaFd = new FormData();
+  bigMediaFd.append("file", new File([bigBytes], "huge.mp4", { type: "video/mp4" }));
+  bigMediaFd.append("targetFormat", "mp3");
+  const bigMediaRes = await postMediaConvert(
+    new Request("http://localhost:3000/api/media/convert", {
+      method: "POST",
+      body: bigMediaFd,
+    })
+  );
+  assert.equal(bigMediaRes.status, 413);
+
+  const bigGifFd = new FormData();
+  bigGifFd.append("frames", new File([bigBytes], "huge-frame.png", { type: "image/png" }));
+  const bigGifRes = await postGifFrames(
+    new Request("http://localhost:3000/api/gif/frames", {
+      method: "POST",
+      body: bigGifFd,
+    })
+  );
+  assert.equal(bigGifRes.status, 413);
+});
+
+test("vercel.json, next.config.ts, and public/sw.js enforce safe SW revalidation & non-immutable vendor assets", async () => {
+  const root = process.cwd();
+  const vercelJson = JSON.parse(
+    await fs.readFile(path.join(root, "vercel.json"), "utf8")
+  ) as {
+    headers: Array<{
+      source: string;
+      headers: Array<{ key: string; value: string }>;
+    }>;
+  };
+  const nextConfigSrc = await fs.readFile(path.join(root, "next.config.ts"), "utf8");
+  const swSrc = await fs.readFile(path.join(root, "public/sw.js"), "utf8");
+
+  const swRule = vercelJson.headers.find((h) => h.source === "/sw.js");
+  assert.ok(swRule, "vercel.json must configure headers for /sw.js");
+  const swCache = swRule.headers.find((h) => h.key.toLowerCase() === "cache-control");
+  assert.ok(swCache && /max-age=0.*must-revalidate/.test(swCache.value));
+
+  const vendorRule = vercelJson.headers.find((h) => h.source.startsWith("/vendor/"));
+  assert.ok(vendorRule, "vercel.json must configure headers for /vendor/*");
+  const vendorCache = vendorRule.headers.find(
+    (h) => h.key.toLowerCase() === "cache-control"
+  );
+  assert.ok(vendorCache && !vendorCache.value.includes("immutable"));
+
+  assert.match(nextConfigSrc, /source:\s*"\/sw\.js"/);
+  assert.match(nextConfigSrc, /must-revalidate/);
+  assert.doesNotMatch(nextConfigSrc, /immutable/);
+
+  assert.match(swSrc, /url\.pathname\s*===\s*"\/sw\.js"/);
+  assert.match(swSrc, /k\s*!==\s*CACHE_NAME\s*&&\s*k\s*!==\s*SHARE_CACHE\s*&&\s*k\s*!==\s*MODELS_CACHE/);
 });

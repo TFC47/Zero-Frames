@@ -92,6 +92,7 @@ export function GifStudioModule() {
   // Output & execution state
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [progress, setProgress] = useState<number>(0);
+  const [stageText, setStageText] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [outputBlob, setOutputBlob] = useState<Blob | null>(null);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
@@ -241,10 +242,10 @@ export function GifStudioModule() {
     clearOutput();
     const controller = new AbortController();
     abortRef.current = controller;
+    const useServer = engineMode === "hybrid" && nativeAvailable;
     setIsProcessing(true);
     setProgress(10);
-
-    const useServer = engineMode === "hybrid" && nativeAvailable;
+    setStageText(useServer ? "Uploading to server FFmpeg..." : "Preparing FFmpeg WASM...");
     let ticker: ReturnType<typeof setInterval> | null = null;
 
     try {
@@ -293,6 +294,10 @@ export function GifStudioModule() {
               maxColors,
               dither,
               onProgress: setProgress,
+              onStage: (pct, text) => {
+                setProgress(pct);
+                setStageText(text);
+              },
               signal: controller.signal,
             });
           }
@@ -306,6 +311,10 @@ export function GifStudioModule() {
             maxColors,
             dither,
             onProgress: setProgress,
+            onStage: (pct, text) => {
+              setProgress(pct);
+              setStageText(text);
+            },
             signal: controller.signal,
           });
         }
@@ -348,6 +357,10 @@ export function GifStudioModule() {
           outputExt: targetExt,
           mimeType: MEDIA_MIME_MAP[targetExt],
           onProgress: setProgress,
+          onStage: (pct, text) => {
+            setProgress(pct);
+            setStageText(text);
+          },
           signal: controller.signal,
           buildArgs: (inName, outName) =>
             buildGifFfmpegArgs(inName, outName, {
@@ -421,6 +434,7 @@ export function GifStudioModule() {
     } finally {
       if (ticker) clearInterval(ticker);
       setIsProcessing(false);
+      setStageText("");
       abortRef.current = null;
     }
   };
@@ -725,6 +739,9 @@ export function GifStudioModule() {
           {/* Action CTA */}
           {isProcessing ? (
             <div className="space-y-2">
+              {stageText && (
+                <p className="text-xs font-mono text-cyan-300 truncate">{stageText}</p>
+              )}
               <div className="h-2 w-full bg-black border border-white/10 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-gradient-to-r from-cyan-500 to-cyan-300 transition-all duration-200"

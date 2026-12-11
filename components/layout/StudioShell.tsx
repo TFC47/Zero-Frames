@@ -269,7 +269,7 @@ export function StudioShell({
   };
 
   return (
-    <div className="min-h-screen bg-black text-white flex flex-col font-sans pb-24 md:pb-0">
+    <div className="min-h-screen bg-black text-white flex flex-col font-sans pb-24 md:pb-0 overflow-x-clip">
       {/* Sticky Full-Width Navbar */}
       <header
         className={`sticky top-0 z-40 transition-all duration-300 border-b ${
@@ -283,11 +283,11 @@ export function StudioShell({
             <div className="w-9 h-9 rounded-xl bg-cyan-400 flex items-center justify-center shadow-[0_0_20px_rgba(34,211,238,0.28)] shrink-0">
               <Layers className="w-5 h-5 text-black stroke-[2.5]" />
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-lg sm:text-xl font-extrabold tracking-tight text-white">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-lg sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
                 Zero<span className="text-cyan-400">-Frames</span>
               </span>
-              <span className="text-xs font-mono uppercase px-2 py-0.5 rounded-md bg-white/[0.05] text-cyan-300 border border-cyan-400/35">
+              <span className="hidden sm:inline-flex whitespace-nowrap shrink-0 text-xs font-mono uppercase px-2 py-0.5 rounded-md bg-white/[0.05] text-cyan-300 border border-cyan-400/35">
                 Open Source
               </span>
             </div>
@@ -397,85 +397,83 @@ export function StudioShell({
             onClick={() => setMobileMenuOpen(false)}
             className="fixed inset-0 bg-black/80 backdrop-blur-sm animate-zf-backdrop"
           />
-          <aside className="fixed inset-y-0 left-0 w-[86vw] max-w-sm bg-black border-r border-white/15 flex flex-col justify-between p-4 overflow-y-auto animate-zf-drawer">
-            <div className="space-y-5">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-cyan-400 flex items-center justify-center">
-                    <Layers className="w-4 h-4 text-black stroke-[2.5]" />
-                  </div>
-                  <span className="text-lg font-extrabold text-white">
-                    Zero<span className="text-cyan-400">-Frames</span>
-                  </span>
+          <aside className="fixed inset-y-0 left-0 w-[86vw] max-w-sm bg-black border-r border-white/15 flex flex-col p-4 pb-6 overflow-hidden animate-zf-drawer">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-cyan-400 flex items-center justify-center shrink-0">
+                  <Layers className="w-4 h-4 text-black stroke-[2.5]" />
                 </div>
-                <button
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="p-2 rounded-lg bg-white/5 border border-white/15 text-white"
-                  aria-label="Close menu"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <span className="text-lg font-extrabold text-white whitespace-nowrap">
+                  Zero<span className="text-cyan-400">-Frames</span>
+                </span>
               </div>
-
-              <div className="space-y-1.5">
-                <p className="px-2 text-xs font-mono uppercase tracking-wider text-white/60">
-                  All 10 Open-Source Tools
-                </p>
-                {STUDIO_TOOLS.map((tool, idx) => {
-                  const Icon = TOOL_ICONS[tool.id];
-                  const isActive = tool.id === activeTool;
-                  const isDirty = dirtyTools?.has(tool.id) ?? false;
-                  return (
-                    <button
-                      key={tool.id}
-                      onClick={() => handleSelectAndScroll(tool.id)}
-                      style={{ animationDelay: `${idx * 25}ms` }}
-                      className={`animate-zf-card w-full text-left rounded-xl p-2.5 flex items-center gap-3 border transition-all ${
-                        isActive
-                          ? "bg-[#080d0f] border-cyan-400/60 text-white shadow-[0_0_16px_rgba(34,211,238,0.12)]"
-                          : "border-transparent text-white/75 hover:bg-white/[0.04]"
-                      }`}
-                    >
-                      <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                          isActive
-                            ? "bg-cyan-400 text-black"
-                            : "bg-white/5 border border-white/10 text-cyan-300"
-                        }`}
-                      >
-                        <Icon className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-semibold truncate flex items-center gap-1.5">
-                            {tool.shortName}
-                            {isDirty && (
-                              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-zf-pulse-dot shrink-0" />
-                            )}
-                          </span>
-                          <span className="text-xs font-mono text-cyan-300">
-                            {tool.badge}
-                          </span>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              <button
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-2 rounded-lg bg-white/5 border border-white/15 text-white"
+                aria-label="Close menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            <div className="pt-4 border-t border-white/10 space-y-2.5">
+            <div className="flex-1 overflow-y-auto overscroll-contain py-3 space-y-1 pr-1">
+              <p className="px-2 pb-1 text-xs font-mono uppercase tracking-wider text-white/60">
+                All 10 Open-Source Tools
+              </p>
+              {STUDIO_TOOLS.map((tool, idx) => {
+                const Icon = TOOL_ICONS[tool.id];
+                const isActive = tool.id === activeTool;
+                const isDirty = dirtyTools?.has(tool.id) ?? false;
+                return (
+                  <button
+                    key={tool.id}
+                    onClick={() => handleSelectAndScroll(tool.id)}
+                    style={{ animationDelay: `${idx * 25}ms` }}
+                    className={`animate-zf-card w-full text-left rounded-xl px-2.5 py-2 flex items-center gap-3 border transition-all ${
+                      isActive
+                        ? "bg-[#080d0f] border-cyan-400/60 text-white shadow-[0_0_16px_rgba(34,211,238,0.12)]"
+                        : "border-transparent text-white/75 hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                        isActive
+                          ? "bg-cyan-400 text-black"
+                          : "bg-white/5 border border-white/10 text-cyan-300"
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold truncate flex items-center gap-1.5">
+                          {tool.shortName}
+                          {isDirty && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-zf-pulse-dot shrink-0" />
+                          )}
+                        </span>
+                        <span className="text-[11px] font-mono text-cyan-300 shrink-0">
+                          {tool.badge}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="shrink-0 pt-3 border-t border-white/10 space-y-2">
               <Link
                 href="/privacy"
                 onClick={() => setMobileMenuOpen(false)}
-                className="block w-full py-2.5 px-3 rounded-xl text-xs font-medium bg-white/5 border border-white/15 text-white text-center"
+                className="block w-full py-2 px-3 rounded-xl text-xs font-medium bg-white/5 border border-white/15 text-white text-center"
               >
                 Privacy Policy &amp; File Limits
               </Link>
               <Link
                 href="/faq"
                 onClick={() => setMobileMenuOpen(false)}
-                className="block w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-cyan-400 text-black text-center"
+                className="block w-full py-2 px-3 rounded-xl text-xs font-semibold bg-cyan-400 text-black text-center"
               >
                 FAQ &amp; Browser Support
               </Link>
@@ -649,57 +647,63 @@ export function StudioShell({
       {/* Fixed Mobile Bottom Quick-Switch Dock */}
       <nav
         aria-label="Mobile Quick Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-black/95 backdrop-blur-xl border-t border-white/15 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-black/95 backdrop-blur-xl border-t border-white/15 px-1.5 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom))]"
       >
-        <div className="flex items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden">
-          {STUDIO_TOOLS.map((tool) => {
-            const Icon = TOOL_ICONS[tool.id];
-            const isActive = tool.id === activeTool;
-            const mobileLabel =
-              tool.id === "image-converter"
-                ? "Images"
-                : tool.id === "media-converter"
-                  ? "Media"
-                  : tool.id === "gif-studio"
-                    ? "GIFs"
-                    : tool.id === "pdf-editor"
-                      ? "PDF Edit"
-                      : tool.id === "pdf-to-image"
-                        ? "PDF Img"
-                        : tool.id === "bg-remover"
-                          ? "Cutout"
-                          : tool.id === "ocr-tool"
-                            ? "OCR"
-                            : tool.id === "svg-icons"
-                              ? "SVG"
-                              : tool.id === "pipelines"
-                                ? "Flows"
-                                : "Mockups";
-            const isDirty = dirtyTools?.has(tool.id) ?? false;
-            return (
-              <button
-                key={tool.id}
-                onClick={() => onSelectTool(tool.id)}
-                className={`relative min-h-0 min-w-[60px] shrink-0 flex flex-col items-center justify-center py-1.5 px-1.5 rounded-xl transition-all ${
-                  isActive
-                    ? "bg-cyan-400/15 text-cyan-300 border border-cyan-400/50 shadow-[0_0_14px_rgba(34,211,238,0.16)]"
-                    : "text-white/60 border border-transparent hover:text-white"
-                }`}
-              >
-                {isDirty && (
-                  <span className="absolute top-1 right-1.5 w-1.5 h-1.5 rounded-full bg-cyan-400 animate-zf-pulse-dot" />
-                )}
-                <Icon
-                  className={`w-4 h-4 mb-0.5 transition-transform duration-200 ${
-                    isActive ? "scale-110" : ""
+        <div className="relative">
+          <div className="flex items-center gap-1 overflow-x-auto pr-5 [&::-webkit-scrollbar]:hidden">
+            {STUDIO_TOOLS.map((tool) => {
+              const Icon = TOOL_ICONS[tool.id];
+              const isActive = tool.id === activeTool;
+              const mobileLabel =
+                tool.id === "image-converter"
+                  ? "Images"
+                  : tool.id === "media-converter"
+                    ? "Media"
+                    : tool.id === "gif-studio"
+                      ? "GIFs"
+                      : tool.id === "pdf-editor"
+                        ? "PDF Edit"
+                        : tool.id === "pdf-to-image"
+                          ? "PDF Img"
+                          : tool.id === "bg-remover"
+                            ? "Cutout"
+                            : tool.id === "ocr-tool"
+                              ? "OCR"
+                              : tool.id === "svg-icons"
+                                ? "SVG"
+                                : tool.id === "pipelines"
+                                  ? "Flows"
+                                  : "Mockups";
+              const isDirty = dirtyTools?.has(tool.id) ?? false;
+              return (
+                <button
+                  key={tool.id}
+                  onClick={() => onSelectTool(tool.id)}
+                  className={`relative min-h-0 min-w-[54px] shrink-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all ${
+                    isActive
+                      ? "bg-cyan-400/15 text-cyan-300 border border-cyan-400/50 shadow-[0_0_14px_rgba(34,211,238,0.16)]"
+                      : "text-white/60 border border-transparent hover:text-white"
                   }`}
-                />
-                <span className="text-[11px] font-semibold leading-tight truncate max-w-full">
-                  {mobileLabel}
-                </span>
-              </button>
-            );
-          })}
+                >
+                  {isDirty && (
+                    <span className="absolute top-1 right-1.5 w-1.5 h-1.5 rounded-full bg-cyan-400 animate-zf-pulse-dot" />
+                  )}
+                  <Icon
+                    className={`w-4 h-4 mb-0.5 transition-transform duration-200 ${
+                      isActive ? "scale-110" : ""
+                    }`}
+                  />
+                  <span className="text-[11px] font-semibold leading-tight truncate max-w-full">
+                    {mobileLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-black via-black/75 to-transparent"
+          />
         </div>
       </nav>
 

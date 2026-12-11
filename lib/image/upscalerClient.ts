@@ -6,6 +6,7 @@
 
 import {
   decodeImageFileClient,
+  resolveEncodedImageExtension,
   type ClientTargetImageFormat,
 } from "./convertImageClient";
 
@@ -307,6 +308,10 @@ function stepResampleCanvas(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(current, 0, 0, nextW, nextH);
+    if (current !== source) {
+      current.width = 0;
+      current.height = 0;
+    }
     current = canvas;
   }
   return current;
@@ -349,65 +354,75 @@ export async function upscaleImageFileClient(
   const targetW = Math.max(1, Math.round(rawW * scaleClamp));
   const targetH = Math.max(1, Math.round(rawH * scaleClamp));
 
-  let outCanvas: HTMLCanvasElement;
-  if (options.mode === "detail-tiled") {
-    const srcCtx = decoded.canvas.getContext("2d");
-    if (!srcCtx) throw new Error("Canvas 2D context unavailable.");
-    const srcData = srcCtx.getImageData(0, 0, decoded.width, decoded.height).data;
-    const effectiveFactor: UpscaleFactor = scaleClamp < 0.75 ? 2 : options.factor;
-    const tiled = upscaleRgbaTiledDetail(
-      srcData,
-      decoded.width,
-      decoded.height,
-      effectiveFactor,
-      {
+  let outCanvas: HTMLCanvasElement | null = null;
+  try {
+    if (options.mode === "detail-tiled") {
+      const srcCtx = decoded.canvas.getContext("2d");
+      if (!srcCtx) throw new Error("Canvas 2D context unavailable.");
+      const srcData = srcCtx.getImageData(0, 0, decoded.width, decoded.height).data;
+      const effectiveFactor: UpscaleFactor = scaleClamp < 0.75 ? 2 : options.factor;
+      const tiled = upscaleRgbaTiledDetail(
+        srcData,
+        decoded.width,
+        decoded.height,
+        effectiveFactor,
+        {
+          sharpenAmount: options.sharpenAmount,
+          denoiseStrength: options.denoiseStrength,
+          onProgress: options.onProgress,
+        }
+      );
+      outCanvas = document.createElement("canvas");
+      outCanvas.width = tiled.width;
+      outCanvas.height = tiled.height;
+      outCanvas
+        .getContext("2d")!
+        .putImageData(
+          new ImageData(new Uint8ClampedArray(tiled.rgba), tiled.width, tiled.height),
+          0,
+          0
+        );
+    } else {
+      options.onProgress?.(35);
+      outCanvas = stepResampleCanvas(decoded.canvas, targetW, targetH);
+      const ctx = outCanvas.getContext("2d");
+      if (!ctx) {
+        throw new Error("Canvas 2D context unavailable after upscaling.");
+      }
+      const imgData = ctx.getImageData(0, 0, targetW, targetH);
+      const refined = applyEdgePreservingSharpen(imgData.data, targetW, targetH, {
         sharpenAmount: options.sharpenAmount,
         denoiseStrength: options.denoiseStrength,
-        onProgress: options.onProgress,
-      }
-    );
-    outCanvas = document.createElement("canvas");
-    outCanvas.width = tiled.width;
-    outCanvas.height = tiled.height;
-    outCanvas
-      .getContext("2d")!
-      .putImageData(
-        new ImageData(new Uint8ClampedArray(tiled.rgba), tiled.width, tiled.height),
+      });
+      ctx.putImageData(
+        new ImageData(new Uint8ClampedArray(refined), targetW, targetH),
         0,
         0
       );
-  } else {
-    options.onProgress?.(35);
-    outCanvas = stepResampleCanvas(decoded.canvas, targetW, targetH);
-    const ctx = outCanvas.getContext("2d");
-    if (!ctx) {
-      throw new Error("Canvas 2D context unavailable after upscaling.");
+      options.onProgress?.(100);
     }
-    const imgData = ctx.getImageData(0, 0, targetW, targetH);
-    const refined = applyEdgePreservingSharpen(imgData.data, targetW, targetH, {
-      sharpenAmount: options.sharpenAmount,
-      denoiseStrength: options.denoiseStrength,
-    });
-    ctx.putImageData(
-      new ImageData(new Uint8ClampedArray(refined), targetW, targetH),
-      0,
-      0
-    );
-    options.onProgress?.(100);
+
+    const fmtKey = options.targetFormat ?? "png";
+    const fmtInfo = MIME_BY_FORMAT[fmtKey] ?? MIME_BY_FORMAT.png;
+    const quality = Math.max(0.1, Math.min(1, options.quality ?? 0.94));
+    const blob = await canvasToBlob(outCanvas, fmtInfo.mime, quality);
+    const resolved = resolveEncodedImageExtension(fmtInfo.ext, blob.type);
+
+    return {
+      blob,
+      previewBlob: blob,
+      originalWidth: decoded.width,
+      originalHeight: decoded.height,
+      width: outCanvas.width,
+      height: outCanvas.height,
+      extension: resolved.extension,
+    };
+  } finally {
+    decoded.canvas.width = 0;
+    decoded.canvas.height = 0;
+    if (outCanvas) {
+      outCanvas.width = 0;
+      outCanvas.height = 0;
+    }
   }
-
-  const fmtKey = options.targetFormat ?? "png";
-  const fmtInfo = MIME_BY_FORMAT[fmtKey] ?? MIME_BY_FORMAT.png;
-  const quality = Math.max(0.1, Math.min(1, options.quality ?? 0.94));
-  const blob = await canvasToBlob(outCanvas, fmtInfo.mime, quality);
-
-  return {
-    blob,
-    previewBlob: blob,
-    originalWidth: decoded.width,
-    originalHeight: decoded.height,
-    width: outCanvas.width,
-    height: outCanvas.height,
-    extension: fmtInfo.ext,
-  };
 }

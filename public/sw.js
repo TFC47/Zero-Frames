@@ -1,8 +1,8 @@
 /* Zero-Frames Offline PWA & Web Share Target Service Worker (#1) */
 
-const CACHE_NAME = "zero-frames-shell-v2";
+const CACHE_NAME = "zero-frames-shell-v3";
 const SHARE_CACHE = "zero-frames-share-v1";
-const MODELS_CACHE = "zero-frames-models-v1";
+const MODELS_CACHE = "zero-frames-models-v2";
 
 const PRECACHE_URLS = [
   "/",

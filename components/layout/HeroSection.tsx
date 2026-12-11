@@ -160,14 +160,14 @@ export function HeroSection({
             <div className="relative bg-[#060606]/95 border border-white/15 rounded-2xl p-5 backdrop-blur-md space-y-4 shadow-[0_16px_48px_rgba(0,0,0,0.75)]">
               <div className="absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-cyan-400/60 to-transparent" />
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-cyan-400" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Cpu className="w-4 h-4 text-cyan-400 shrink-0" />
                   <span className="text-xs font-mono uppercase tracking-wider text-white">
                     Execution &amp; Real Limits
                   </span>
                 </div>
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-cyan-400/10 border border-cyan-400/35 text-cyan-300">
+                <span className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-cyan-400/10 border border-cyan-400/35 text-cyan-300">
                   <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-zf-pulse-dot" />
                   Zero File Storage
                 </span>

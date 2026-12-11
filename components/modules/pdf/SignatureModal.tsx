@@ -125,30 +125,35 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
     const canvas = document.createElement("canvas");
     canvas.width = 720;
     canvas.height = 220;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    try {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = inkColor;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font =
-      fontStyle === "script"
-        ? "italic 64px Georgia, 'Times New Roman', serif"
-        : fontStyle === "serif"
-          ? "600 56px Georgia, serif"
-          : "500 48px monospace";
-    ctx.fillText(typedText.trim(), canvas.width / 2, canvas.height / 2);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = inkColor;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font =
+        fontStyle === "script"
+          ? "italic 64px Georgia, 'Times New Roman', serif"
+          : fontStyle === "serif"
+            ? "600 56px Georgia, serif"
+            : "500 48px monospace";
+      ctx.fillText(typedText.trim(), canvas.width / 2, canvas.height / 2);
 
-    const blob = await new Promise<Blob | null>((res) =>
-      canvas.toBlob((b) => res(b), "image/png")
-    );
-    if (!blob) return;
-    onConfirm({
-      bytes: new Uint8Array(await blob.arrayBuffer()),
-      mimeType: "image/png",
-      aspectRatio: canvas.width / canvas.height,
-    });
+      const blob = await new Promise<Blob | null>((res) =>
+        canvas.toBlob((b) => res(b), "image/png")
+      );
+      if (!blob) return;
+      onConfirm({
+        bytes: new Uint8Array(await blob.arrayBuffer()),
+        mimeType: "image/png",
+        aspectRatio: 720 / 220,
+      });
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   };
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -169,16 +174,35 @@ export function SignatureModal({ onClose, onConfirm }: SignatureModalProps) {
     }
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-3 sm:p-4">
-      <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in">
+    <div
+      className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-3 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Add Digital Signature"
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[#060606] border border-white/15 rounded-2xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in"
+      >
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
             <FileSignature className="w-4 h-4 text-cyan-400" />
             Add Digital Signature
           </h3>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close signature modal"
             className="p-1.5 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white"
           >
             <X className="w-4 h-4" />

@@ -1,9 +1,80 @@
 "use client";
 
 import { FFmpeg } from "@ffmpeg/ffmpeg";
-import { fetchFile, toBlobURL } from "@ffmpeg/util";
+import { fetchFile } from "@ffmpeg/util";
 import { getFileExtension } from "@/lib/utils/formatters";
 import type { GifDitherMode } from "./commandBuilder";
+
+const DEFAULT_CORE_BYTES = 32_000_000;
+
+async function fetchAssetToBlobUrl(
+  url: string,
+  mimeType: string,
+  label: string,
+  registry: string[],
+  onBytesProgress?: (loadedBytes: number, totalBytes: number) => void,
+  signal?: AbortSignal
+): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(url, { signal });
+  } catch (err) {
+    if (signal?.aborted) throw new Error("Conversion cancelled");
+    const offlineHint =
+      typeof navigator !== "undefined" && navigator.onLine === false
+        ? "Browser appears offline."
+        : "Network or CDN unreachable.";
+    throw new Error(
+      `Failed to fetch ${label} (${offlineHint} Connect once to cache local WASM assets.)`,
+      { cause: err }
+    );
+  }
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} while loading ${label}`);
+  }
+
+  const contentLength = Number(res.headers.get("content-length") || 0);
+  const expectedTotal =
+    contentLength > 0
+      ? contentLength
+      : url.endsWith(".wasm")
+        ? DEFAULT_CORE_BYTES
+        : 0;
+
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    onBytesProgress?.(buf.byteLength, expectedTotal || buf.byteLength);
+    const blobUrl = URL.createObjectURL(new Blob([buf], { type: mimeType }));
+    registry.push(blobUrl);
+    return blobUrl;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onBytesProgress?.(loaded, Math.max(loaded, expectedTotal));
+    }
+  }
+
+  const total = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  const blobUrl = URL.createObjectURL(new Blob([merged], { type: mimeType }));
+  registry.push(blobUrl);
+  return blobUrl;
+}
 
 export interface WasmGifFrameInput {
   file: File;
@@ -31,24 +102,29 @@ async function rasterizeImageToUniformPng(
     const canvas = document.createElement("canvas");
     canvas.width = targetW;
     canvas.height = targetH;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas 2D context unavailable");
+    try {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas 2D context unavailable");
 
-    ctx.clearRect(0, 0, targetW, targetH);
-    const scale = Math.min(targetW / img.naturalWidth, targetH / img.naturalHeight);
-    const drawW = Math.round(img.naturalWidth * scale);
-    const drawH = Math.round(img.naturalHeight * scale);
-    const dx = Math.round((targetW - drawW) / 2);
-    const dy = Math.round((targetH - drawH) / 2);
-    ctx.drawImage(img, dx, dy, drawW, drawH);
+      ctx.clearRect(0, 0, targetW, targetH);
+      const scale = Math.min(targetW / img.naturalWidth, targetH / img.naturalHeight);
+      const drawW = Math.round(img.naturalWidth * scale);
+      const drawH = Math.round(img.naturalHeight * scale);
+      const dx = Math.round((targetW - drawW) / 2);
+      const dy = Math.round((targetH - drawH) / 2);
+      ctx.drawImage(img, dx, dy, drawW, drawH);
 
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error("Canvas PNG export failed"))),
-        "image/png"
-      );
-    });
-    return new Uint8Array(await blob.arrayBuffer());
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error("Canvas PNG export failed"))),
+          "image/png"
+        );
+      });
+      return new Uint8Array(await blob.arrayBuffer());
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -63,7 +139,31 @@ export class WasmFfmpegRunner {
   private loadingPromise: Promise<FFmpeg> | null = null;
   private execQueue: Promise<unknown> = Promise.resolve();
   private jobCounter = 0;
+  private assetBlobUrls: string[] = [];
   public isMultiThreaded = false;
+
+  private revokeAssetUrls(): void {
+    for (const url of this.assetBlobUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore already-revoked object URL
+      }
+    }
+    this.assetBlobUrls = [];
+  }
+
+  public dispose(): void {
+    try {
+      this.ffmpeg?.terminate();
+    } catch {
+      // Ignore worker termination errors
+    }
+    this.ffmpeg = null;
+    this.loadingPromise = null;
+    this.isMultiThreaded = false;
+    this.revokeAssetUrls();
+  }
 
   private runSerialized<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Promise<T> {
     if (signal?.aborted) {
@@ -79,7 +179,10 @@ export class WasmFfmpegRunner {
     return next;
   }
 
-  async ensureLoaded(): Promise<FFmpeg> {
+  async ensureLoaded(
+    onStage?: (pct: number, stageText: string) => void,
+    signal?: AbortSignal
+  ): Promise<FFmpeg> {
     if (this.ffmpeg && this.ffmpeg.loaded) {
       return this.ffmpeg;
     }
@@ -88,11 +191,24 @@ export class WasmFfmpegRunner {
     }
 
     this.loadingPromise = (async () => {
+      this.revokeAssetUrls();
+      const pendingUrls: string[] = [];
+      const reportWasmDownload = (loaded: number, total: number) => {
+        const mb = (loaded / (1024 * 1024)).toFixed(1);
+        const pct = total > 0 ? Math.max(4, Math.min(24, Math.round(4 + (loaded / total) * 20))) : 10;
+        onStage?.(pct, `Loading FFmpeg WASM core (${mb} MB)...`);
+      };
+
       try {
+        onStage?.(4, "Fetching FFmpeg WASM worker...");
         const instance = new FFmpeg();
-        const classWorkerURL = await toBlobURL(
+        const classWorkerURL = await fetchAssetToBlobUrl(
           "/vendor/ffmpeg/ffmpeg-worker.mjs",
-          "text/javascript"
+          "text/javascript",
+          "FFmpeg worker script",
+          pendingUrls,
+          undefined,
+          signal
         );
         const canMt =
           typeof SharedArrayBuffer !== "undefined" &&
@@ -101,58 +217,107 @@ export class WasmFfmpegRunner {
         let loaded = false;
         if (canMt) {
           try {
-            await instance.load({
-              classWorkerURL,
-              coreURL: await toBlobURL(
+            const [coreURL, wasmURL, workerURL] = await Promise.all([
+              fetchAssetToBlobUrl(
                 "/vendor/ffmpeg-mt/ffmpeg-core.js",
-                "text/javascript"
+                "text/javascript",
+                "FFmpeg MT core",
+                pendingUrls,
+                undefined,
+                signal
               ),
-              wasmURL: await toBlobURL(
+              fetchAssetToBlobUrl(
                 "/vendor/ffmpeg-mt/ffmpeg-core.wasm",
-                "application/wasm"
+                "application/wasm",
+                "FFmpeg MT WASM (~32 MB)",
+                pendingUrls,
+                reportWasmDownload,
+                signal
               ),
-              workerURL: await toBlobURL(
+              fetchAssetToBlobUrl(
                 "/vendor/ffmpeg-mt/ffmpeg-core.worker.js",
-                "text/javascript"
+                "text/javascript",
+                "FFmpeg MT pthread worker",
+                pendingUrls,
+                undefined,
+                signal
               ),
-            });
+            ]);
+            onStage?.(25, "Initializing multi-threaded FFmpeg engine...");
+            await instance.load({ classWorkerURL, coreURL, wasmURL, workerURL });
             this.isMultiThreaded = true;
             loaded = true;
           } catch {
+            if (signal?.aborted) throw new Error("Conversion cancelled");
             this.isMultiThreaded = false;
           }
         }
 
         if (!loaded) {
           try {
-            await instance.load({
-              classWorkerURL,
-              coreURL: await toBlobURL(
+            const [coreURL, wasmURL] = await Promise.all([
+              fetchAssetToBlobUrl(
                 "/vendor/ffmpeg/ffmpeg-core.js",
-                "text/javascript"
+                "text/javascript",
+                "FFmpeg core",
+                pendingUrls,
+                undefined,
+                signal
               ),
-              wasmURL: await toBlobURL(
+              fetchAssetToBlobUrl(
                 "/vendor/ffmpeg/ffmpeg-core.wasm",
-                "application/wasm"
+                "application/wasm",
+                "FFmpeg WASM (~32 MB)",
+                pendingUrls,
+                reportWasmDownload,
+                signal
               ),
-            });
-          } catch {
+            ]);
+            onStage?.(25, "Initializing FFmpeg WASM runtime...");
+            await instance.load({ classWorkerURL, coreURL, wasmURL });
+          } catch (localErr) {
+            if (signal?.aborted) throw new Error("Conversion cancelled");
             const cdnBase = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
-            await instance.load({
-              classWorkerURL,
-              coreURL: await toBlobURL(`${cdnBase}/ffmpeg-core.js`, "text/javascript"),
-              wasmURL: await toBlobURL(
-                `${cdnBase}/ffmpeg-core.wasm`,
-                "application/wasm"
-              ),
-            });
+            try {
+              const [coreURL, wasmURL] = await Promise.all([
+                fetchAssetToBlobUrl(
+                  `${cdnBase}/ffmpeg-core.js`,
+                  "text/javascript",
+                  "CDN FFmpeg core",
+                  pendingUrls,
+                  undefined,
+                  signal
+                ),
+                fetchAssetToBlobUrl(
+                  `${cdnBase}/ffmpeg-core.wasm`,
+                  "application/wasm",
+                  "CDN FFmpeg WASM (~32 MB)",
+                  pendingUrls,
+                  reportWasmDownload,
+                  signal
+                ),
+              ]);
+              onStage?.(25, "Initializing CDN FFmpeg WASM runtime...");
+              await instance.load({ classWorkerURL, coreURL, wasmURL });
+            } catch (cdnErr) {
+              throw new Error(
+                cdnErr instanceof Error
+                  ? cdnErr.message
+                  : localErr instanceof Error
+                    ? localErr.message
+                    : "Unable to load FFmpeg WASM core offline."
+              );
+            }
           }
           this.isMultiThreaded = false;
         }
+        this.assetBlobUrls = pendingUrls;
         this.ffmpeg = instance;
         this.loadingPromise = null;
         return instance;
       } catch (err) {
+        this.assetBlobUrls = pendingUrls;
+        this.revokeAssetUrls();
         this.loadingPromise = null;
         throw err;
       }
@@ -167,10 +332,11 @@ export class WasmFfmpegRunner {
     mimeType: string;
     buildArgs: (inputName: string, outputName: string) => string[];
     onProgress?: (pct: number) => void;
+    onStage?: (pct: number, stageText: string) => void;
     signal?: AbortSignal;
   }): Promise<Blob> {
     return this.runSerialized(params.signal, async () => {
-      const ffmpeg = await this.ensureLoaded();
+      const ffmpeg = await this.ensureLoaded(params.onStage, params.signal);
 
       if (params.signal?.aborted) {
         throw new Error("Conversion cancelled");
@@ -184,9 +350,10 @@ export class WasmFfmpegRunner {
       const rawArgs = params.buildArgs(inputName, outputName);
 
       const progressHandler = ({ progress }: { progress: number }) => {
-        if (Number.isFinite(progress) && params.onProgress) {
+        if (Number.isFinite(progress)) {
           const clamped = Math.max(5, Math.min(99, Math.round(progress * 100)));
-          params.onProgress(clamped);
+          params.onProgress?.(clamped);
+          params.onStage?.(clamped, `Transcoding in browser (${clamped}%)...`);
         }
       };
 
@@ -195,19 +362,15 @@ export class WasmFfmpegRunner {
       let aborted = false;
       const onAbort = () => {
         aborted = true;
-        try {
-          ffmpeg.terminate();
-        } catch {
-          // Ignore
-        }
-        this.ffmpeg = null;
-        this.loadingPromise = null;
+        this.dispose();
       };
 
       params.signal?.addEventListener("abort", onAbort, { once: true });
 
       try {
+        params.onStage?.(28, "Writing input stream to WASM memory...");
         await ffmpeg.writeFile(inputName, await fetchFile(params.file));
+        params.onStage?.(32, "Encoding media frames...");
         const exitCode = await ffmpeg.exec(rawArgs);
         if (aborted || params.signal?.aborted) {
           throw new Error("Conversion cancelled");
@@ -240,13 +403,14 @@ export class WasmFfmpegRunner {
     maxColors?: number;
     dither?: GifDitherMode;
     onProgress?: (pct: number) => void;
+    onStage?: (pct: number, stageText: string) => void;
     signal?: AbortSignal;
   }): Promise<Blob> {
     if (params.frames.length === 0) {
       throw new Error("At least one image frame is required");
     }
     return this.runSerialized(params.signal, async () => {
-      const ffmpeg = await this.ensureLoaded();
+      const ffmpeg = await this.ensureLoaded(params.onStage, params.signal);
 
       // Probe first image dimensions
       const firstUrl = URL.createObjectURL(params.frames[0].file);
@@ -274,17 +438,12 @@ export class WasmFfmpegRunner {
       let aborted = false;
       const onAbort = () => {
         aborted = true;
-        try {
-          ffmpeg.terminate();
-        } catch {
-          // Ignore
-        }
-        this.ffmpeg = null;
-        this.loadingPromise = null;
+        this.dispose();
       };
       params.signal?.addEventListener("abort", onAbort, { once: true });
 
       try {
+        params.onStage?.(28, "Preparing frame sequence in WASM memory...");
         for (let i = 0; i < params.frames.length; i++) {
           if (aborted || params.signal?.aborted) throw new Error("Conversion cancelled");
           const fname = `seq_${jobTag}_${String(i).padStart(4, "0")}.png`;

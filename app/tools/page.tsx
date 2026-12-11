@@ -11,44 +11,45 @@ export const metadata: Metadata = {
 
 export default function ToolsDirectoryPage() {
   return (
-    <div className="min-h-screen bg-black text-white flex flex-col">
+    <div className="min-h-screen bg-black text-white flex flex-col overflow-x-clip">
       <header className="border-b border-white/10 bg-black/90 backdrop-blur-xl sticky top-0 z-30">
-        <div className="max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
-          <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="w-8 h-8 rounded-xl bg-cyan-400 flex items-center justify-center">
+        <div className="max-w-[1440px] mx-auto w-full px-3 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <Link href="/" className="flex items-center gap-2 sm:gap-2.5 group shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-cyan-400 flex items-center justify-center shrink-0">
               <Layers className="w-4 h-4 text-black stroke-[2.5]" />
             </div>
-            <span className="text-lg font-extrabold tracking-tight text-white">
+            <span className="text-base sm:text-lg font-extrabold tracking-tight text-white whitespace-nowrap">
               Zero<span className="text-cyan-400">-Frames</span>
             </span>
           </Link>
-          <div className="flex items-center gap-3 text-xs font-medium">
+          <div className="flex items-center gap-2 sm:gap-3 text-xs font-medium min-w-0">
             <Link
               href="/"
-              className="px-3.5 py-2 rounded-xl bg-white/5 border border-white/15 text-white hover:border-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1.5"
+              className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-white/5 border border-white/15 text-white hover:border-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1.5 whitespace-nowrap"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Main Workspace
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>Workspace</span>
             </Link>
             <Link
               href="/privacy"
-              className="px-3.5 py-2 rounded-xl font-semibold bg-cyan-400 text-black hover:bg-cyan-300 inline-flex items-center gap-1"
+              className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl font-semibold bg-cyan-400 text-black hover:bg-cyan-300 inline-flex items-center gap-1 whitespace-nowrap"
             >
-              <span>Privacy &amp; Limits</span>
+              <span>Privacy</span>
+              <span className="hidden sm:inline">&amp; Limits</span>
             </Link>
           </div>
         </div>
       </header>
 
-      <main className="relative flex-1 max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 py-12 space-y-8 overflow-hidden">
+      <main className="relative flex-1 max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-10 py-10 sm:py-12 space-y-8 overflow-x-clip">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 h-80 zf-grid-bg opacity-65"
         />
         <div className="relative max-w-3xl space-y-3 animate-zf-fade-up">
-          <span className="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider px-3 py-1 rounded-full bg-cyan-400/10 border border-cyan-400/40 text-cyan-300">
-            <Sparkles className="w-3.5 h-3.5" />
-            36 Dedicated Workflows • Zero Server Paywalls
+          <span className="inline-flex flex-wrap items-center gap-1.5 text-xs font-mono uppercase tracking-wider px-3 py-1 rounded-full bg-cyan-400/10 border border-cyan-400/40 text-cyan-300 max-w-full">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            36 Workflows • Zero Paywalls
           </span>
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
             All Open-Source <span className="text-cyan-400">Zero-Frames</span> Workflows
@@ -77,9 +78,9 @@ export default function ToolsDirectoryPage() {
                   {entry.description}
                 </p>
               </div>
-              <div className="pt-2 flex items-center justify-between text-xs font-mono text-cyan-300">
-                <span>/tools/{entry.slug}</span>
-                <ArrowUpRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+              <div className="pt-2 flex items-center justify-between gap-2 text-xs font-mono text-cyan-300 min-w-0">
+                <span className="truncate min-w-0">/tools/{entry.slug}</span>
+                <ArrowUpRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
               </div>
             </Link>
           ))}

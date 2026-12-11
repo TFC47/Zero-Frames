@@ -438,6 +438,7 @@ export function ImageConverterModule() {
                 height: heightPx ? Number(heightPx) : undefined,
                 scalePercent: effScale ?? scalePercent,
                 lockAspectRatio,
+                forceLocalOnly,
               });
               return { artifact: clientRes, bytes: clientRes.blob.size };
             },
@@ -534,6 +535,7 @@ export function ImageConverterModule() {
               height: heightPx ? Number(heightPx) : undefined,
               scalePercent,
               lockAspectRatio,
+              forceLocalOnly,
             });
             outBlob = clientResult.blob;
             outWidth = clientResult.width;
@@ -640,6 +642,15 @@ export function ImageConverterModule() {
       })
     );
   }, [items.length]);
+
+  React.useEffect(() => {
+    if (!inspectItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setInspectItem(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inspectItem]);
 
   const handleConvertAll = async () => {
     const toProcess = items.filter((it) => it.status !== "processing");
@@ -1388,8 +1399,17 @@ export function ImageConverterModule() {
 
       {/* Interactive Before / After Visual Comparison Modal */}
       {inspectItem && inspectItem.inputUrl && inspectItem.outputUrl && (
-        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-4">
-          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full p-5 space-y-4 shadow-2xl animate-zf-scale-in">
+        <div
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setInspectItem(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Before and After Visual and Size Inspector"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#060606] border border-white/15 rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in"
+          >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
@@ -1401,6 +1421,8 @@ export function ImageConverterModule() {
                 </span>
               </div>
               <button
+                type="button"
+                aria-label="Close inspector modal"
                 onClick={() => setInspectItem(null)}
                 className="p-1.5 rounded-lg shrink-0 bg-white/5 border border-white/15 text-white/70 hover:text-white"
               >

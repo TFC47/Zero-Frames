@@ -231,6 +231,8 @@ export async function transcodeVideoWithWebCodecs(
 
   let audioCtx: AudioContext | null = null;
   let watchdogId: number | null = null;
+  let captureCanvas: HTMLCanvasElement | null = null;
+  let trackedStreams: MediaStreamTrack[] = [];
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -262,11 +264,13 @@ export async function transcodeVideoWithWebCodecs(
     const canvas = document.createElement("canvas");
     canvas.width = dw;
     canvas.height = dh;
+    captureCanvas = canvas;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("2D canvas unavailable for WebCodecs frame pipeline.");
 
     const canvasStream = canvas.captureStream(30);
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+    trackedStreams = combinedTracks;
 
     // Preserve audio without speaker playback by routing via Web Audio API destination
     // (setting video.muted = true directly silences HTMLMediaElement.captureStream()).
@@ -391,6 +395,17 @@ export async function transcodeVideoWithWebCodecs(
     };
   } finally {
     if (watchdogId !== null) window.clearInterval(watchdogId);
+    for (const track of trackedStreams) {
+      try {
+        track.stop();
+      } catch {
+        // Ignore stopped track
+      }
+    }
+    if (captureCanvas) {
+      captureCanvas.width = 0;
+      captureCanvas.height = 0;
+    }
     video.onended = null;
     video.pause();
     video.removeAttribute("src");

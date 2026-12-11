@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ScanText,
   Upload,
@@ -66,6 +66,24 @@ export function OcrModule() {
 
   // Batch Invoice / Receipt -> CSV / JSON (#4)
   const [invoiceRecords, setInvoiceRecords] = useState<ExtractedInvoiceRecord[]>([]);
+  const activeWorkerRef = useRef<{ terminate: () => Promise<unknown> } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (activeWorkerRef.current) {
+        activeWorkerRef.current.terminate().catch(() => undefined);
+        activeWorkerRef.current = null;
+      }
+    };
+  }, []);
+
+  const formatOcrError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || "Local OCR recognition failed.");
+    if (/failed to fetch|network|load|timeout|offline|abort/i.test(raw)) {
+      return `Unable to download OCR engine/language model (${raw}). Check connectivity once to cache Tesseract traineddata offline.`;
+    }
+    return raw;
+  };
 
   useEffect(() => {
     const dirty = Boolean(sourceFile || ocrPages.length > 0 || invoiceRecords.length > 0);
@@ -88,7 +106,18 @@ export function OcrModule() {
     const getOcrWorker = async () => {
       if (!worker) {
         const { createWorker } = await import("tesseract.js");
-        worker = await createWorker(language);
+        worker = await createWorker(language, undefined, {
+          logger: (m) => {
+            if (typeof m.progress === "number" && m.status) {
+              if (m.status.includes("loading") || m.status.includes("initializing")) {
+                setStageText(
+                  `Loading OCR model (${language}): ${Math.round(m.progress * 100)}%...`
+                );
+              }
+            }
+          },
+        });
+        activeWorkerRef.current = worker as { terminate: () => Promise<unknown> };
       }
       return worker;
     };
@@ -128,12 +157,18 @@ export function OcrModule() {
           }
         } else {
           const decoded = await decodeImageFileClient(f);
-          const pngBlob = await new Promise<Blob>((resolve, reject) => {
-            decoded.canvas.toBlob(
-              (b) => (b ? resolve(b) : reject(new Error("Image decode failed"))),
-              "image/png"
-            );
-          });
+          let pngBlob: Blob;
+          try {
+            pngBlob = await new Promise<Blob>((resolve, reject) => {
+              decoded.canvas.toBlob(
+                (b) => (b ? resolve(b) : reject(new Error("Image decode failed"))),
+                "image/png"
+              );
+            });
+          } finally {
+            decoded.canvas.width = 0;
+            decoded.canvas.height = 0;
+          }
           const w = await getOcrWorker();
           const ocrRes = await w.recognize(pngBlob);
           combinedText = ocrRes.data.text;
@@ -146,12 +181,11 @@ export function OcrModule() {
       setProgressPct(100);
       setStageText(`Extracted ${results.length} structured invoice record(s).`);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Batch invoice extraction failed"
-      );
+      setErrorMsg(formatOcrError(err));
     } finally {
       if (worker) {
         await (worker as { terminate: () => Promise<unknown> }).terminate().catch(() => undefined);
+        activeWorkerRef.current = null;
       }
       setIsRunning(false);
     }
@@ -174,11 +208,21 @@ export function OcrModule() {
       const { createWorker } = await import("tesseract.js");
       worker = await createWorker(lang, undefined, {
         logger: (m) => {
-          if (m.status === "recognizing text" && typeof m.progress === "number") {
+          if (typeof m.progress !== "number") return;
+          if (m.status === "loading tesseract core" || m.status === "initializing tesseract") {
+            const p = Math.max(4, Math.min(14, Math.round(4 + m.progress * 10)));
+            setProgressPct(p);
+            setStageText(`Downloading OCR WASM core (${Math.round(m.progress * 100)}%)...`);
+          } else if (m.status === "loading language traineddata" || m.status === "initializing api") {
+            const p = Math.max(14, Math.min(24, Math.round(14 + m.progress * 10)));
+            setProgressPct(p);
+            setStageText(`Downloading '${lang}' language weights (${Math.round(m.progress * 100)}%)...`);
+          } else if (m.status === "recognizing text") {
             setStageText(`Recognizing characters (${Math.round(m.progress * 100)}%)...`);
           }
         },
       });
+      activeWorkerRef.current = worker as { terminate: () => Promise<unknown> };
       const pageInputs: {
         blob: Blob;
         mimeType: "image/png" | "image/jpeg";
@@ -213,12 +257,18 @@ export function OcrModule() {
         }
       } else {
         const decoded = await decodeImageFileClient(file);
-        const pngBlob = await new Promise<Blob>((resolve, reject) => {
-          decoded.canvas.toBlob(
-            (b) => (b ? resolve(b) : reject(new Error("Image encode failed"))),
-            "image/png"
-          );
-        });
+        let pngBlob: Blob;
+        try {
+          pngBlob = await new Promise<Blob>((resolve, reject) => {
+            decoded.canvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error("Image encode failed"))),
+              "image/png"
+            );
+          });
+        } finally {
+          decoded.canvas.width = 0;
+          decoded.canvas.height = 0;
+        }
         pageInputs.push({
           blob: pngBlob,
           mimeType: "image/png",
@@ -281,14 +331,13 @@ export function OcrModule() {
       setProgressPct(100);
       setStageText(`Completed OCR across ${outputs.length} page(s).`);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Local OCR recognition failed."
-      );
+      setErrorMsg(formatOcrError(err));
     } finally {
       if (worker) {
         await (worker as { terminate: () => Promise<unknown> })
           .terminate()
           .catch(() => undefined);
+        activeWorkerRef.current = null;
       }
       setIsRunning(false);
     }

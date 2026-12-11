@@ -19,7 +19,7 @@ This document defines the architecture, design tokens, invariants, and verificat
     - **AI Background Remover & Launch Kit:** `@imgly/background-removal`, `lib/bg-remover/alphaMatting.ts`, `lib/launch/launchKitComposer.ts` (`LaunchKitModule.tsx`).
     - **Local OCR, Invoice CSV Extractor, SVG/Icon Bundle & Pipelines:** `tesseract.js` (`OcrModule.tsx` + `lib/ocr/invoiceExtractor.ts`), `lib/svg/svgOptimizer.ts` (`SvgIconModule.tsx`), `lib/pipeline/pipelineEngine.ts`, `lib/pipeline/recipeShareCodec.ts`, and `lib/pipeline/preflightValidator.ts` (`PipelineModule.tsx`).
     - **Lazy Workspace, Adaptive Hardware, SEO & Static Mode:** `components/workspace/ZeroFramesWorkspace.tsx` (`next/dynamic` + `zf:tool-dirty`), `lib/runtime/deviceProfile.ts`, `lib/runtime/staticMode.ts` (`npm run build:static`), `lib/seo/toolLandingCatalog.ts` (`/tools/[slug]`), and `app/embed/page.tsx`.
-    - **Offline PWA & Share Target:** `public/manifest.webmanifest`, `public/sw.js` (caches `/vendor/*` & `/fonts/*` in `zero-frames-models-v1`), and `components/pwa/PwaRegister.tsx`.
+    - **Offline PWA & Share Target:** `public/manifest.webmanifest`, `public/sw.js` (caches `/vendor/*` & `/fonts/*` in `zero-frames-models-v2`), and `components/pwa/PwaRegister.tsx`.
 - **COOP / COEP Headers (`next.config.ts`):**
   - Uses `Cross-Origin-Embedder-Policy: credentialless` and `Cross-Origin-Opener-Policy: same-origin` so `SharedArrayBuffer` works for `@ffmpeg/ffmpeg` while ONNX/WASM assets still load cleanly. Do not tighten COEP to `require-corp` unless all cross-origin assets send CORP headers.
   - `serverExternalPackages: ["sharp", "heic-convert"]` must remain in `next.config.ts`.

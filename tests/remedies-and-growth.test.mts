@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { PDFDocument, PDFName, PDFNumber, PDFRawStream } from "pdf-lib";
 import { decodeTiffToRgba, encodeRgbaToTiff } from "@/lib/image/bmpIcoCodec";
 import {
@@ -400,4 +402,31 @@ test("computeTargetDimensions preserves aspect ratio on height-only scaling and 
   });
   assert.equal(cropped.sx + cropped.sw <= 1000, true);
   assert.equal(cropped.sy + cropped.sh <= 500, true);
+});
+
+test("vercel.json configures COOP/COEP credentialless and CORP headers for WASM/SharedArrayBuffer", () => {
+  const raw = fs.readFileSync(path.join(process.cwd(), "vercel.json"), "utf8");
+  const cfg = JSON.parse(raw) as {
+    headers: Array<{
+      source: string;
+      headers: Array<{ key: string; value: string }>;
+    }>;
+  };
+  const globalRule = cfg.headers.find((r) => r.source === "/(.*)");
+  assert.ok(globalRule, "Missing global /(.*) header rule");
+  assert.equal(
+    globalRule.headers.find((h) => h.key === "Cross-Origin-Embedder-Policy")?.value,
+    "credentialless"
+  );
+  assert.equal(
+    globalRule.headers.find((h) => h.key === "Cross-Origin-Opener-Policy")?.value,
+    "same-origin"
+  );
+
+  const vendorRule = cfg.headers.find((r) => r.source === "/vendor/(.*)");
+  assert.ok(vendorRule, "Missing /vendor/(.*) CORS/CORP header rule");
+  assert.equal(
+    vendorRule.headers.find((h) => h.key === "Cross-Origin-Resource-Policy")?.value,
+    "cross-origin"
+  );
 });

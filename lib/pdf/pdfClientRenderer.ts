@@ -227,22 +227,27 @@ export async function normalizeImageFileForPdf(
     const canvas = document.createElement("canvas");
     canvas.width = targetW;
     canvas.height = targetH;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas 2D context unavailable");
-    ctx.drawImage(img, 0, 0, targetW, targetH);
+    try {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas 2D context unavailable");
+      ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    const pngBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error("PNG conversion failed"))),
-        "image/png"
-      );
-    });
-    return {
-      bytes: new Uint8Array(await pngBlob.arrayBuffer()),
-      mimeType: "image/png",
-      width: targetW,
-      height: targetH,
-    };
+      const pngBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error("PNG conversion failed"))),
+          "image/png"
+        );
+      });
+      return {
+        bytes: new Uint8Array(await pngBlob.arrayBuffer()),
+        mimeType: "image/png",
+        width: targetW,
+        height: targetH,
+      };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   } finally {
     URL.revokeObjectURL(url);
   }

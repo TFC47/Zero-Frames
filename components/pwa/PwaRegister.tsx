@@ -128,7 +128,7 @@ export function PwaRegister() {
   }
 
   return (
-    <div className="fixed bottom-20 lg:bottom-4 right-4 z-40 flex flex-col items-end gap-2 pointer-events-none">
+    <div className="fixed bottom-20 md:bottom-5 left-4 z-40 flex flex-col items-start gap-2 pointer-events-none">
       {sharedBannerCount > 0 && (
         <div className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-cyan-400/40 bg-[#081216] px-3.5 py-2 text-xs text-white shadow-xl">
           <Share2 className="h-3.5 w-3.5 text-cyan-300 shrink-0" />

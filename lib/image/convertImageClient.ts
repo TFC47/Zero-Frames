@@ -35,6 +35,26 @@ export interface ClientImageConvertOptions {
   height?: number;
   scalePercent?: number;
   lockAspectRatio?: boolean;
+  /** When true, strictly prevents server fallback relays (e.g. AVIF/TIFF). */
+  forceLocalOnly?: boolean;
+}
+
+export function resolveEncodedImageExtension(
+  requestedExt: string,
+  actualMimeType: string | undefined
+): { extension: string; mimeFallback: boolean } {
+  const mime = (actualMimeType || "").toLowerCase();
+  if (!mime) return { extension: requestedExt, mimeFallback: false };
+  if (mime.includes("png") && requestedExt !== "png") {
+    return { extension: "png", mimeFallback: true };
+  }
+  if ((mime.includes("jpeg") || mime.includes("jpg")) && requestedExt !== "jpg" && requestedExt !== "jpeg") {
+    return { extension: "jpg", mimeFallback: true };
+  }
+  if (mime.includes("webp") && requestedExt !== "webp") {
+    return { extension: "webp", mimeFallback: true };
+  }
+  return { extension: requestedExt, mimeFallback: false };
 }
 
 export interface ClientImageConvertResult {
@@ -126,7 +146,12 @@ function rgbaToCanvas(rgba: Uint8Array, width: number, height: number): HTMLCanv
   if (width * height <= MAX_CLIENT_CANVAS_PIXELS) {
     return rawCanvas;
   }
-  return drawSourceToClampedCanvas(rawCanvas, width, height);
+  try {
+    return drawSourceToClampedCanvas(rawCanvas, width, height);
+  } finally {
+    rawCanvas.width = 0;
+    rawCanvas.height = 0;
+  }
 }
 
 /**
@@ -266,174 +291,190 @@ export async function convertImageFileClient(
   const outCanvas = document.createElement("canvas");
   outCanvas.width = finalW;
   outCanvas.height = finalH;
-  const ctx = outCanvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas 2D context unavailable");
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
 
-  if (fmt === "jpeg" || fmt === "jpg") {
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, finalW, finalH);
-  }
-  ctx.drawImage(decoded.canvas, 0, 0, finalW, finalH);
+  try {
+    const ctx = outCanvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D context unavailable");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
 
-  if (fmt === "jpeg" || fmt === "jpg") {
-    const blob = await canvasToBlob(outCanvas, "image/jpeg", quality / 100);
-    if (!blob) throw new Error("JPEG encoding failed");
-    return {
-      blob,
-      previewBlob: blob,
-      width: finalW,
-      height: finalH,
-      extension: "jpg",
-    };
-  }
+    if (fmt === "jpeg" || fmt === "jpg") {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, finalW, finalH);
+    }
+    ctx.drawImage(decoded.canvas, 0, 0, finalW, finalH);
 
-  if (fmt === "png") {
-    const blob = await canvasToBlob(outCanvas, "image/png");
-    if (!blob) throw new Error("PNG encoding failed");
-    return {
-      blob,
-      previewBlob: blob,
-      width: finalW,
-      height: finalH,
-      extension: "png",
-    };
-  }
-
-  if (fmt === "webp") {
-    const blob = await canvasToBlob(outCanvas, "image/webp", quality / 100);
-    if (!blob) throw new Error("WEBP encoding failed");
-    return {
-      blob,
-      previewBlob: blob,
-      width: finalW,
-      height: finalH,
-      extension: "webp",
-    };
-  }
-
-  if (fmt === "bmp") {
-    const imgData = ctx.getImageData(0, 0, finalW, finalH);
-    const bmpBytes = encodeRgbaToBmp(new Uint8Array(imgData.data), finalW, finalH);
-    const blob = new Blob([new Uint8Array(bmpBytes)], { type: "image/bmp" });
-    const previewBlob = (await canvasToBlob(outCanvas, "image/png")) || blob;
-    return {
-      blob,
-      previewBlob,
-      width: finalW,
-      height: finalH,
-      extension: "bmp",
-    };
-  }
-
-  if (fmt === "ico") {
-    const iconSize = Math.max(16, Math.min(256, Math.max(finalW, finalH)));
-    const iconCanvas = document.createElement("canvas");
-    iconCanvas.width = iconSize;
-    iconCanvas.height = iconSize;
-    const iconCtx = iconCanvas.getContext("2d");
-    if (!iconCtx) throw new Error("Canvas 2D context unavailable");
-    const scale = Math.min(iconSize / finalW, iconSize / finalH);
-    const dw = Math.max(1, Math.round(finalW * scale));
-    const dh = Math.max(1, Math.round(finalH * scale));
-    const dx = Math.round((iconSize - dw) / 2);
-    const dy = Math.round((iconSize - dh) / 2);
-    iconCtx.drawImage(outCanvas, dx, dy, dw, dh);
-
-    const pngBlob = await canvasToBlob(iconCanvas, "image/png");
-    if (!pngBlob) throw new Error("ICO PNG encoding failed");
-    const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
-    const icoBytes = encodePngFramesToIco([
-      { pngData: pngBytes, width: iconSize, height: iconSize },
-    ]);
-    return {
-      blob: new Blob([new Uint8Array(icoBytes)], { type: "image/x-icon" }),
-      previewBlob: pngBlob,
-      width: iconSize,
-      height: iconSize,
-      extension: "ico",
-    };
-  }
-
-  if (fmt === "avif") {
-    const nativeAvif = await canvasToBlob(outCanvas, "image/avif", quality / 100);
-    if (nativeAvif && nativeAvif.type === "image/avif") {
-      const previewBlob = (await canvasToBlob(outCanvas, "image/webp", 0.85)) || nativeAvif;
+    if (fmt === "jpeg" || fmt === "jpg") {
+      const blob = await canvasToBlob(outCanvas, "image/jpeg", quality / 100);
+      if (!blob) throw new Error("JPEG encoding failed");
       return {
-        blob: nativeAvif,
-        previewBlob,
+        blob,
+        previewBlob: blob,
         width: finalW,
         height: finalH,
-        extension: "avif",
+        extension: resolveEncodedImageExtension("jpg", blob.type).extension,
       };
     }
 
-    // Compact relay to server AVIF encoder (< 3.5 MB) when browser lacks native AVIF encoding
-    const relayBlob =
-      (await canvasToBlob(outCanvas, "image/webp", 0.92)) ||
-      (await canvasToBlob(outCanvas, "image/png"));
-    if (!isStaticOnlyMode() && relayBlob && relayBlob.size <= 3.6 * 1024 * 1024) {
-      const fd = new FormData();
-      fd.append("file", new File([relayBlob], "relay.webp", { type: relayBlob.type }));
-      fd.append("targetFormat", "avif");
-      fd.append("quality", String(quality));
-      fd.append("resizeMode", "none");
-      const res = await fetch("/api/image/convert", { method: "POST", body: fd });
-      if (res.ok) {
-        const avifBlob = await res.blob();
-        const previewBlob = (await canvasToBlob(outCanvas, "image/webp", 0.85)) || relayBlob;
+    if (fmt === "png") {
+      const blob = await canvasToBlob(outCanvas, "image/png");
+      if (!blob) throw new Error("PNG encoding failed");
+      return {
+        blob,
+        previewBlob: blob,
+        width: finalW,
+        height: finalH,
+        extension: "png",
+      };
+    }
+
+    if (fmt === "webp") {
+      const blob = await canvasToBlob(outCanvas, "image/webp", quality / 100);
+      if (!blob) throw new Error("WEBP encoding failed");
+      const resolved = resolveEncodedImageExtension("webp", blob.type);
+      return {
+        blob,
+        previewBlob: blob,
+        width: finalW,
+        height: finalH,
+        extension: resolved.extension,
+      };
+    }
+
+    if (fmt === "bmp") {
+      const imgData = ctx.getImageData(0, 0, finalW, finalH);
+      const bmpBytes = encodeRgbaToBmp(new Uint8Array(imgData.data), finalW, finalH);
+      const blob = new Blob([new Uint8Array(bmpBytes)], { type: "image/bmp" });
+      const previewBlob = (await canvasToBlob(outCanvas, "image/png")) || blob;
+      return {
+        blob,
+        previewBlob,
+        width: finalW,
+        height: finalH,
+        extension: "bmp",
+      };
+    }
+
+    if (fmt === "ico") {
+      const iconSize = Math.max(16, Math.min(256, Math.max(finalW, finalH)));
+      const iconCanvas = document.createElement("canvas");
+      iconCanvas.width = iconSize;
+      iconCanvas.height = iconSize;
+      try {
+        const iconCtx = iconCanvas.getContext("2d");
+        if (!iconCtx) throw new Error("Canvas 2D context unavailable");
+        const scale = Math.min(iconSize / finalW, iconSize / finalH);
+        const dw = Math.max(1, Math.round(finalW * scale));
+        const dh = Math.max(1, Math.round(finalH * scale));
+        const dx = Math.round((iconSize - dw) / 2);
+        const dy = Math.round((iconSize - dh) / 2);
+        iconCtx.drawImage(outCanvas, dx, dy, dw, dh);
+
+        const pngBlob = await canvasToBlob(iconCanvas, "image/png");
+        if (!pngBlob) throw new Error("ICO PNG encoding failed");
+        const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+        const icoBytes = encodePngFramesToIco([
+          { pngData: pngBytes, width: iconSize, height: iconSize },
+        ]);
         return {
-          blob: avifBlob,
+          blob: new Blob([new Uint8Array(icoBytes)], { type: "image/x-icon" }),
+          previewBlob: pngBlob,
+          width: iconSize,
+          height: iconSize,
+          extension: "ico",
+        };
+      } finally {
+        iconCanvas.width = 0;
+        iconCanvas.height = 0;
+      }
+    }
+
+    if (fmt === "avif") {
+      const nativeAvif = await canvasToBlob(outCanvas, "image/avif", quality / 100);
+      if (nativeAvif && nativeAvif.type === "image/avif") {
+        const previewBlob = (await canvasToBlob(outCanvas, "image/webp", 0.85)) || nativeAvif;
+        return {
+          blob: nativeAvif,
           previewBlob,
           width: finalW,
           height: finalH,
           extension: "avif",
         };
       }
-    }
-    throw new Error(
-      isStaticOnlyMode()
-        ? "AVIF encoding requires Chrome/Edge/Firefox with native Canvas AVIF export in static-only builds"
-        : "AVIF encoding is unavailable on this browser without server connectivity"
-    );
-  }
 
-  // TIFF: compact relay for server compression if small enough, otherwise Baseline RGBA TIFF locally
-  const relayTiff = await canvasToBlob(outCanvas, "image/png");
-  if (!isStaticOnlyMode() && relayTiff && relayTiff.size <= 3.6 * 1024 * 1024) {
-    try {
-      const fd = new FormData();
-      fd.append("file", new File([relayTiff], "relay.png", { type: "image/png" }));
-      fd.append("targetFormat", "tiff");
-      fd.append("quality", String(quality));
-      fd.append("resizeMode", "none");
-      const res = await fetch("/api/image/convert", { method: "POST", body: fd });
-      if (res.ok) {
-        const tiffBlob = await res.blob();
-        const previewBlob = (await canvasToBlob(outCanvas, "image/webp", 0.85)) || relayTiff;
-        return {
-          blob: tiffBlob,
-          previewBlob,
-          width: finalW,
-          height: finalH,
-          extension: "tiff",
-        };
+      // Compact relay to server AVIF encoder (< 3.5 MB) when browser lacks native AVIF encoding
+      const relayBlob =
+        (await canvasToBlob(outCanvas, "image/webp", 0.92)) ||
+        (await canvasToBlob(outCanvas, "image/png"));
+      if (!options.forceLocalOnly && !isStaticOnlyMode() && relayBlob && relayBlob.size <= 3.6 * 1024 * 1024) {
+        const fd = new FormData();
+        fd.append("file", new File([relayBlob], "relay.webp", { type: relayBlob.type }));
+        fd.append("targetFormat", "avif");
+        fd.append("quality", String(quality));
+        fd.append("resizeMode", "none");
+        const res = await fetch("/api/image/convert", { method: "POST", body: fd });
+        if (res.ok) {
+          const avifBlob = await res.blob();
+          const previewBlob = (await canvasToBlob(outCanvas, "image/webp", 0.85)) || relayBlob;
+          return {
+            blob: avifBlob,
+            previewBlob,
+            width: finalW,
+            height: finalH,
+            extension: "avif",
+          };
+        }
       }
-    } catch {
-      // Offline / unreachable server -> fall through to pure-TS Baseline TIFF encoder
+      throw new Error(
+        options.forceLocalOnly
+          ? "Native browser AVIF export is unavailable here. Disable Force Local Mode or choose WEBP/PNG/JPEG."
+          : isStaticOnlyMode()
+            ? "AVIF encoding requires Chrome/Edge/Firefox with native Canvas AVIF export in static-only builds"
+            : "AVIF encoding is unavailable on this browser without server connectivity"
+      );
     }
-  }
 
-  const tiffRgba = ctx.getImageData(0, 0, finalW, finalH);
-  const tiffBytes = encodeRgbaToTiff(new Uint8Array(tiffRgba.data), finalW, finalH);
-  const tiffBlob = new Blob([new Uint8Array(tiffBytes)], { type: "image/tiff" });
-  const previewBlob = relayTiff || (await canvasToBlob(outCanvas, "image/png")) || decoded.previewBlob;
-  return {
-    blob: tiffBlob,
-    previewBlob,
-    width: finalW,
-    height: finalH,
-    extension: "tiff",
-  };
+    // TIFF: compact relay for server compression if allowed & small enough, otherwise Baseline RGBA TIFF locally
+    const relayTiff = await canvasToBlob(outCanvas, "image/png");
+    if (!options.forceLocalOnly && !isStaticOnlyMode() && relayTiff && relayTiff.size <= 3.6 * 1024 * 1024) {
+      try {
+        const fd = new FormData();
+        fd.append("file", new File([relayTiff], "relay.png", { type: "image/png" }));
+        fd.append("targetFormat", "tiff");
+        fd.append("quality", String(quality));
+        fd.append("resizeMode", "none");
+        const res = await fetch("/api/image/convert", { method: "POST", body: fd });
+        if (res.ok) {
+          const tiffBlob = await res.blob();
+          const previewBlob = (await canvasToBlob(outCanvas, "image/webp", 0.85)) || relayTiff;
+          return {
+            blob: tiffBlob,
+            previewBlob,
+            width: finalW,
+            height: finalH,
+            extension: "tiff",
+          };
+        }
+      } catch {
+        // Offline / unreachable server -> fall through to pure-TS Baseline TIFF encoder
+      }
+    }
+
+    const tiffRgba = ctx.getImageData(0, 0, finalW, finalH);
+    const tiffBytes = encodeRgbaToTiff(new Uint8Array(tiffRgba.data), finalW, finalH);
+    const tiffBlob = new Blob([new Uint8Array(tiffBytes)], { type: "image/tiff" });
+    const previewBlob = relayTiff || (await canvasToBlob(outCanvas, "image/png")) || decoded.previewBlob;
+    return {
+      blob: tiffBlob,
+      previewBlob,
+      width: finalW,
+      height: finalH,
+      extension: "tiff",
+    };
+  } finally {
+    decoded.canvas.width = 0;
+    decoded.canvas.height = 0;
+    outCanvas.width = 0;
+    outCanvas.height = 0;
+  }
 }

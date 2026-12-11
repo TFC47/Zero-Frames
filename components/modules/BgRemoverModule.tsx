@@ -136,64 +136,69 @@ function renderFramedCutoutCanvas(opts: FrameComposeOptions): HTMLCanvasElement 
   const fgCanvas = document.createElement("canvas");
   fgCanvas.width = width;
   fgCanvas.height = height;
-  fgCanvas
-    .getContext("2d")
-    ?.putImageData(new ImageData(new Uint8ClampedArray(fgRgba), width, height), 0, 0);
+  try {
+    fgCanvas
+      .getContext("2d")
+      ?.putImageData(new ImageData(new Uint8ClampedArray(fgRgba), width, height), 0, 0);
 
-  const needsFraming =
-    frameAspect !== "original" || autoCenterSubject || paddingPercent > 0 || contactShadow;
+    const needsFraming =
+      frameAspect !== "original" || autoCenterSubject || paddingPercent > 0 || contactShadow;
 
-  if (!needsFraming) {
-    ctx.drawImage(fgCanvas, 0, 0);
+    if (!needsFraming) {
+      ctx.drawImage(fgCanvas, 0, 0);
+      return outCanvas;
+    }
+
+    const bbox = autoCenterSubject
+      ? computeAlphaBoundingBox(new Uint8ClampedArray(alpha), width, height, 20)
+      : { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1, width, height, empty: false };
+
+    const padFrac = Math.max(0, Math.min(0.32, paddingPercent / 100));
+    const safeW = outW * (1 - padFrac * 2);
+    const safeH = outH * (1 - padFrac * 2);
+    const fitScale = Math.min(safeW / Math.max(1, bbox.width), safeH / Math.max(1, bbox.height));
+
+    const drawW = bbox.width * fitScale;
+    const drawH = bbox.height * fitScale;
+    const drawX = (outW - drawW) / 2;
+    const drawY = (outH - drawH) / 2;
+
+    if (contactShadow && !bbox.empty) {
+      ctx.save();
+      const shadowCx = drawX + drawW / 2;
+      const shadowCy = drawY + drawH - Math.max(4, drawH * 0.02);
+      const rx = Math.max(16, drawW * 0.42);
+      const ry = Math.max(6, drawH * 0.055);
+      ctx.translate(shadowCx, shadowCy);
+      ctx.scale(1, ry / rx);
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+      grad.addColorStop(0, "rgba(0, 0, 0, 0.34)");
+      grad.addColorStop(0.55, "rgba(0, 0, 0, 0.14)");
+      grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.drawImage(
+      fgCanvas,
+      bbox.minX,
+      bbox.minY,
+      bbox.width,
+      bbox.height,
+      drawX,
+      drawY,
+      drawW,
+      drawH
+    );
+
     return outCanvas;
+  } finally {
+    fgCanvas.width = 0;
+    fgCanvas.height = 0;
   }
-
-  const bbox = autoCenterSubject
-    ? computeAlphaBoundingBox(new Uint8ClampedArray(alpha), width, height, 20)
-    : { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1, width, height, empty: false };
-
-  const padFrac = Math.max(0, Math.min(0.32, paddingPercent / 100));
-  const safeW = outW * (1 - padFrac * 2);
-  const safeH = outH * (1 - padFrac * 2);
-  const fitScale = Math.min(safeW / Math.max(1, bbox.width), safeH / Math.max(1, bbox.height));
-
-  const drawW = bbox.width * fitScale;
-  const drawH = bbox.height * fitScale;
-  const drawX = (outW - drawW) / 2;
-  const drawY = (outH - drawH) / 2;
-
-  if (contactShadow && !bbox.empty) {
-    ctx.save();
-    const shadowCx = drawX + drawW / 2;
-    const shadowCy = drawY + drawH - Math.max(4, drawH * 0.02);
-    const rx = Math.max(16, drawW * 0.42);
-    const ry = Math.max(6, drawH * 0.055);
-    ctx.translate(shadowCx, shadowCy);
-    ctx.scale(1, ry / rx);
-    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
-    grad.addColorStop(0, "rgba(0, 0, 0, 0.34)");
-    grad.addColorStop(0.55, "rgba(0, 0, 0, 0.14)");
-    grad.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(0, 0, rx, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  ctx.drawImage(
-    fgCanvas,
-    bbox.minX,
-    bbox.minY,
-    bbox.width,
-    bbox.height,
-    drawX,
-    drawY,
-    drawW,
-    drawH
-  );
-
-  return outCanvas;
 }
 
 /**
@@ -240,88 +245,103 @@ async function segmentImageFileToAlpha(params: {
   const srcCanvas = document.createElement("canvas");
   srcCanvas.width = w;
   srcCanvas.height = h;
-  const srcCtx = srcCanvas.getContext("2d")!;
-  srcCtx.imageSmoothingEnabled = true;
-  srcCtx.imageSmoothingQuality = "high";
-  srcCtx.drawImage(imgEl, 0, 0, w, h);
-  const origData = new Uint8ClampedArray(srcCtx.getImageData(0, 0, w, h).data);
-
   let inputBlobForAi: Blob = file;
-  if (downScale < 1) {
-    const scaledBlob = await new Promise<Blob | null>((res) =>
-      srcCanvas.toBlob((b) => res(b), "image/png")
-    );
-    if (scaledBlob) inputBlobForAi = scaledBlob;
-  }
+  try {
+    const srcCtx = srcCanvas.getContext("2d")!;
+    srcCtx.imageSmoothingEnabled = true;
+    srcCtx.imageSmoothingQuality = "high";
+    srcCtx.drawImage(imgEl, 0, 0, w, h);
+    const origData = new Uint8ClampedArray(srcCtx.getImageData(0, 0, w, h).data);
 
-  const { removeBackground } = await import("@imgly/background-removal");
-
-  const progressCb = (key: string, current: number, total: number) => {
-    const ratio = total > 0 ? Math.min(1, current / total) : 0.5;
-    if (key.includes("fetch")) {
-      onStage?.(Math.round(12 + ratio * 44), `Loading AI weights (${key.split("/").pop()})...`);
-    } else {
-      onStage?.(Math.round(58 + ratio * 30), "Segmenting foreground silhouette & fine edges...");
+    if (downScale < 1) {
+      const scaledBlob = await new Promise<Blob | null>((res) =>
+        srcCanvas.toBlob((b) => res(b), "image/png")
+      );
+      if (scaledBlob) inputBlobForAi = scaledBlob;
     }
-  };
 
-  let resultBlob: Blob;
-  if (isMobileDevice) {
-    resultBlob = await removeBackground(inputBlobForAi, {
-      model,
-      device: "cpu",
-      output: { format: "image/png", quality: 1 },
-      progress: progressCb,
-    });
-  } else {
-    try {
-      resultBlob = await removeBackground(inputBlobForAi, {
-        model,
-        device: "gpu",
-        output: { format: "image/png", quality: 1 },
-        progress: progressCb,
-      });
-    } catch {
+    srcCanvas.width = 0;
+    srcCanvas.height = 0;
+
+    onStage?.(12, `Preparing ${MODEL_METADATA[model].shortLabel} (${MODEL_METADATA[model].sizeHint})...`);
+    const { removeBackground } = await import("@imgly/background-removal");
+
+    const progressCb = (key: string, current: number, total: number) => {
+      const ratio = total > 0 ? Math.min(1, current / total) : 0.5;
+      if (key.includes("fetch")) {
+        onStage?.(Math.round(12 + ratio * 44), `Downloading AI weights (${Math.round(ratio * 100)}%)...`);
+      } else {
+        onStage?.(Math.round(58 + ratio * 30), "Segmenting foreground silhouette & fine edges...");
+      }
+    };
+
+    let resultBlob: Blob;
+    if (isMobileDevice) {
       resultBlob = await removeBackground(inputBlobForAi, {
         model,
         device: "cpu",
         output: { format: "image/png", quality: 1 },
         progress: progressCb,
       });
+    } else {
+      try {
+        resultBlob = await removeBackground(inputBlobForAi, {
+          model,
+          device: "gpu",
+          output: { format: "image/png", quality: 1 },
+          progress: progressCb,
+        });
+      } catch {
+        resultBlob = await removeBackground(inputBlobForAi, {
+          model,
+          device: "cpu",
+          output: { format: "image/png", quality: 1 },
+          progress: progressCb,
+        });
+      }
     }
+
+    onStage?.(92, "Refining edges & halo decontamination...");
+
+    const maskUrl = URL.createObjectURL(resultBlob);
+    const maskImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new window.Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Mask decode failed"));
+      el.src = maskUrl;
+    }).finally(() => URL.revokeObjectURL(maskUrl));
+
+    const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = w;
+    maskCanvas.height = h;
+    let maskRgba: Uint8ClampedArray;
+    try {
+      const maskCtx = maskCanvas.getContext("2d")!;
+      maskCtx.drawImage(maskImg, 0, 0, w, h);
+      maskRgba = maskCtx.getImageData(0, 0, w, h).data;
+    } finally {
+      maskCanvas.width = 0;
+      maskCanvas.height = 0;
+    }
+
+    const rawAlpha = new Uint8Array(w * h);
+    for (let i = 0; i < rawAlpha.length; i++) {
+      rawAlpha[i] = maskRgba[i * 4 + 3];
+    }
+
+    const refinedAlpha = refineAlphaMask(origData, rawAlpha, w, h, {
+      guidedRadius,
+      featherRadius,
+      edgeShift,
+      decontaminate,
+    });
+
+    onStage?.(100, "Complete");
+    return { imgEl, width: w, height: h, origRgba: origData, rawAlpha, refinedAlpha };
+  } finally {
+    srcCanvas.width = 0;
+    srcCanvas.height = 0;
   }
-
-  onStage?.(92, "Refining edges & halo decontamination...");
-
-  const maskUrl = URL.createObjectURL(resultBlob);
-  const maskImg = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new window.Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error("Mask decode failed"));
-    el.src = maskUrl;
-  }).finally(() => URL.revokeObjectURL(maskUrl));
-
-  const maskCanvas = document.createElement("canvas");
-  maskCanvas.width = w;
-  maskCanvas.height = h;
-  const maskCtx = maskCanvas.getContext("2d")!;
-  maskCtx.drawImage(maskImg, 0, 0, w, h);
-  const maskRgba = maskCtx.getImageData(0, 0, w, h).data;
-
-  const rawAlpha = new Uint8Array(w * h);
-  for (let i = 0; i < rawAlpha.length; i++) {
-    rawAlpha[i] = maskRgba[i * 4 + 3];
-  }
-
-  const refinedAlpha = refineAlphaMask(origData, rawAlpha, w, h, {
-    guidedRadius,
-    featherRadius,
-    edgeShift,
-    decontaminate,
-  });
-
-  onStage?.(100, "Complete");
-  return { imgEl, width: w, height: h, origRgba: origData, rawAlpha, refinedAlpha };
 }
 
 const MODEL_METADATA: Record<
@@ -557,6 +577,8 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
 
       if (refreshSplitUrl) {
         finalCanvas.toBlob((blob) => {
+          finalCanvas.width = 0;
+          finalCanvas.height = 0;
           if (!blob) return;
           const nextUrl = createUrl(blob);
           setCompositedUrl((prev) => {
@@ -564,6 +586,9 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
             return nextUrl;
           });
         }, "image/png");
+      } else {
+        finalCanvas.width = 0;
+        finalCanvas.height = 0;
       }
     },
     [
@@ -617,11 +642,14 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
         setHasMask(true);
         setStagePct(100);
       } catch (err) {
-        setErrorMsg(
+        const raw =
           err instanceof Error
             ? err.message
-            : "AI background segmentation encountered an error"
-        );
+            : "AI background segmentation encountered an error";
+        const friendly = /failed to fetch|network|offline|resource|onnx|wasm/i.test(raw)
+          ? `Could not download ${MODEL_METADATA[model].shortLabel} (${MODEL_METADATA[model].sizeHint}) weights: ${raw}. Reconnect or try the ~42 MB ISNet INT8 model.`
+          : raw;
+        setErrorMsg(friendly);
       } finally {
         setIsSegmenting(false);
       }
@@ -707,13 +735,21 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
         if (!canvas) throw new Error("Canvas composition failed");
 
         const mime = exportFormat === "webp" ? "image/webp" : "image/png";
-        const outBlob = await new Promise<Blob>((resolve, reject) => {
-          canvas.toBlob(
-            (b) => (b ? resolve(b) : reject(new Error("Cutout export failed"))),
-            mime,
-            0.95
-          );
-        });
+        const canvasWidth = canvas.width;
+        const canvasHeight = canvas.height;
+        let outBlob: Blob;
+        try {
+          outBlob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error("Cutout export failed"))),
+              mime,
+              0.95
+            );
+          });
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
 
         const outUrl = createUrl(outBlob);
         const outFilename = replaceExtension(item.file.name, exportFormat, "_cutout");
@@ -730,12 +766,15 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
               outputUrl: outUrl,
               outputSize: outBlob.size,
               outputFilename: outFilename,
-              statusText: `${canvas.width}×${canvas.height}px${frameAspect !== "original" ? ` • ${frameAspect}` : ""}`,
+              statusText: `${canvasWidth}×${canvasHeight}px${frameAspect !== "original" ? ` • ${frameAspect}` : ""}`,
             };
           })
         );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Cutout failed";
+        const raw = err instanceof Error ? err.message : "Cutout failed";
+        const msg = /failed to fetch|network|offline|resource|onnx|wasm/i.test(raw)
+          ? `AI weights download failed (${raw}). Check internet connectivity or retry with ISNet INT8.`
+          : raw;
         setBatchItems((prev) =>
           prev.map((it) =>
             it.id === item.id
@@ -850,6 +889,8 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
     const blob = await new Promise<Blob | null>((res) =>
       canvas.toBlob((b) => res(b), "image/png")
     );
+    canvas.width = 0;
+    canvas.height = 0;
     if (!blob) return;
     handleFileAccepted([
       new File([blob], "sample-camera-product.png", { type: "image/png" }),
@@ -862,6 +903,18 @@ export function BgRemoverModule({ isActive = true }: BgRemoverModuleProps) {
       new CustomEvent("zf:tool-dirty", { detail: { tool: "bg-remover", dirty } })
     );
   }, [batchItems.length, sourceFile]);
+
+  useEffect(() => {
+    return () => {
+      origRgbaRef.current = null;
+      rawAiAlphaRef.current = null;
+      workingAlphaRef.current = null;
+      origImageElementRef.current = null;
+      customBgImageRef.current = null;
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+    };
+  }, []);
 
   const handleApplyMattingSliders = () => {
     const orig = origRgbaRef.current;

@@ -185,6 +185,8 @@ export function PdfEditorModule() {
   const [diffWordResult, setDiffWordResult] = useState<PdfWordDiffResult | null>(null);
   const [pdfToImgFormat, setPdfToImgFormat] = useState<"png" | "jpeg">("png");
   const [pdfToImgScale, setPdfToImgScale] = useState<number>(2);
+  const [totalInputBytes, setTotalInputBytes] = useState<number>(0);
+  const [hasSourceDocs, setHasSourceDocs] = useState<boolean>(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{
     tone: "success" | "error";
@@ -200,11 +202,6 @@ export function PdfEditorModule() {
   const [imgMarginPt, setImgMarginPt] = useState<number>(24);
 
   const currentPage = pages[selectedPageIdx] ?? null;
-
-  const totalInputBytes = Array.from(sourceDocsRef.current.values()).reduce(
-    (acc, d) => acc + d.bytes.byteLength,
-    0
-  );
 
   // Destroy pdf.js workers when the component unmounts
   useEffect(() => {
@@ -259,6 +256,12 @@ export function PdfEditorModule() {
         }
 
         setThumbUrls((prev) => ({ ...prev, ...newThumbs }));
+        const nextBytes = Array.from(sourceDocsRef.current.values()).reduce(
+          (acc, d) => acc + d.bytes.byteLength,
+          0
+        );
+        setTotalInputBytes(nextBytes);
+        setHasSourceDocs(sourceDocsRef.current.size > 0);
         setPages((prev) => {
           const combined = [...prev, ...newlyAddedPages];
           setRangeInput(`1-${combined.length}`);
@@ -1125,43 +1128,56 @@ export function PdfEditorModule() {
         const h = Math.max(bmpA.height, bmpB.height);
         const cA = document.createElement("canvas");
         const cB = document.createElement("canvas");
-        cA.width = w;
-        cA.height = h;
-        cB.width = w;
-        cB.height = h;
-        const ctxA = cA.getContext("2d")!;
-        const ctxB = cB.getContext("2d")!;
-        ctxA.fillStyle = "#ffffff";
-        ctxA.fillRect(0, 0, w, h);
-        ctxA.drawImage(bmpA, 0, 0);
-        ctxB.fillStyle = "#ffffff";
-        ctxB.fillRect(0, 0, w, h);
-        ctxB.drawImage(bmpB, 0, 0);
-        bmpA.close();
-        bmpB.close();
-
-        const pixDiff = computePixelDiffMap(
-          ctxA.getImageData(0, 0, w, h).data,
-          ctxB.getImageData(0, 0, w, h).data,
-          w,
-          h
-        );
         const diffCanvas = document.createElement("canvas");
-        diffCanvas.width = w;
-        diffCanvas.height = h;
-        diffCanvas
-          .getContext("2d")!
-          .putImageData(
-            new ImageData(new Uint8ClampedArray(pixDiff.diffRgba), w, h),
-            0,
-            0
+        let overlayBlob: Blob;
+        try {
+          cA.width = w;
+          cA.height = h;
+          cB.width = w;
+          cB.height = h;
+          const ctxA = cA.getContext("2d")!;
+          const ctxB = cB.getContext("2d")!;
+          ctxA.fillStyle = "#ffffff";
+          ctxA.fillRect(0, 0, w, h);
+          ctxA.drawImage(bmpA, 0, 0);
+          ctxB.fillStyle = "#ffffff";
+          ctxB.fillRect(0, 0, w, h);
+          ctxB.drawImage(bmpB, 0, 0);
+          bmpA.close();
+          bmpB.close();
+
+          const pixDiff = computePixelDiffMap(
+            ctxA.getImageData(0, 0, w, h).data,
+            ctxB.getImageData(0, 0, w, h).data,
+            w,
+            h
           );
-        const overlayBlob = await new Promise<Blob>((resolve, reject) => {
-          diffCanvas.toBlob(
-            (b) => (b ? resolve(b) : reject(new Error("Diff overlay failed"))),
-            "image/png"
-          );
-        });
+          diffCanvas.width = w;
+          diffCanvas.height = h;
+          diffCanvas
+            .getContext("2d")!
+            .putImageData(
+              new ImageData(new Uint8ClampedArray(pixDiff.diffRgba), w, h),
+              0,
+              0
+            );
+          overlayBlob = await new Promise<Blob>((resolve, reject) => {
+            diffCanvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error("Diff overlay failed"))),
+              "image/png"
+            );
+          });
+          setDiffChangedPercent(pixDiff.changedPercent);
+        } finally {
+          bmpA.close();
+          bmpB.close();
+          cA.width = 0;
+          cA.height = 0;
+          cB.width = 0;
+          cB.height = 0;
+          diffCanvas.width = 0;
+          diffCanvas.height = 0;
+        }
         const overlayUrl = createUrl(overlayBlob);
         const wordRes = computeWordDiff(textA, textB);
 
@@ -1177,7 +1193,6 @@ export function PdfEditorModule() {
           if (prev) revokeUrl(prev);
           return overlayUrl;
         });
-        setDiffChangedPercent(pixDiff.changedPercent);
         setDiffWordResult(wordRes);
       } catch (err) {
         setStatusBanner({
@@ -1400,7 +1415,7 @@ export function PdfEditorModule() {
               />
             </label>
 
-            {sourceDocsRef.current.size > 0 && (
+            {hasSourceDocs && (
               <button
                 type="button"
                 onClick={() => {
@@ -2159,10 +2174,23 @@ export function PdfEditorModule() {
                   });
                   sourceDocsRef.current.clear();
                   revokeAll();
+                  setTotalInputBytes(0);
+                  setHasSourceDocs(false);
                   setPages([]);
                   setThumbUrls({});
                   setMainPageUrl(null);
                   setSelectedPageIdx(0);
+                  setSelectedAnnId(null);
+                  setDraftBox(null);
+                  setDraftStroke([]);
+                  setPiiHits([]);
+                  setStatusBanner(null);
+                  setBusyLabel(null);
+                  setDiffLeftUrl(null);
+                  setDiffRightUrl(null);
+                  setDiffOverlayUrl(null);
+                  setDiffChangedPercent(null);
+                  setDiffWordResult(null);
                 }}
                 className="px-2.5 py-1.5 rounded-lg text-xs text-white/55 hover:text-white hover:bg-white/10"
               >

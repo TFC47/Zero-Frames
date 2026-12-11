@@ -24,12 +24,8 @@ import {
   renderPdfPageToBlob,
 } from "@/lib/pdf/pdfClientRenderer";
 import { parsePageRanges } from "@/lib/pdf/pdfEngine";
-import {
-  formatBytes,
-  getBaseFilename,
-  triggerDownload,
-  uid,
-} from "@/lib/utils/formatters";
+import { formatBytes, getBaseFilename, triggerDownload, uid } from "@/lib/utils/formatters";
+import { resolveEncodedImageExtension } from "@/lib/image/convertImageClient";
 import { createBatchZip } from "@/lib/zip/batchZip";
 
 type OutputImageFormat = "png" | "jpeg" | "webp";
@@ -203,7 +199,14 @@ export function PdfToImageModule() {
       quality: qual / 100,
     });
 
-    const filename = `${card.baseName}_p${String(card.pageNumber).padStart(3, "0")}.${ext}`;
+    const resolved = resolveEncodedImageExtension(ext, rendered.blob.type);
+    const actualFmt: OutputImageFormat =
+      resolved.extension === "png"
+        ? "png"
+        : resolved.extension === "jpg"
+          ? "jpeg"
+          : fmt;
+    const filename = `${card.baseName}_p${String(card.pageNumber).padStart(3, "0")}.${resolved.extension}`;
     const outUrl = createUrl(rendered.blob);
 
     return {
@@ -212,7 +215,7 @@ export function PdfToImageModule() {
       filename,
       widthPx: rendered.widthPx,
       heightPx: rendered.heightPx,
-      fmt,
+      fmt: actualFmt,
       targetDpi,
     };
   };

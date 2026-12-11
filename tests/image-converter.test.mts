@@ -5,6 +5,7 @@ import {
   convertImageBuffer,
   type TargetImageFormat,
 } from "@/lib/image/convertImageServer";
+import { resolveEncodedImageExtension } from "@/lib/image/convertImageClient";
 import {
   decodeBmpToRgba,
   decodeIcoLargestFrame,
@@ -208,4 +209,23 @@ test("Pure-TS Baseline RGBA TIFF encoder produces valid TIFF readable by Sharp",
   assert.equal(meta.width, width);
   assert.equal(meta.height, height);
   assert.equal(meta.channels, 4);
+});
+
+test("resolveEncodedImageExtension guards Canvas MIME fallbacks across PNG/JPEG/WEBP", () => {
+  assert.deepEqual(resolveEncodedImageExtension("webp", "image/webp"), {
+    extension: "webp",
+    mimeFallback: false,
+  });
+  assert.deepEqual(resolveEncodedImageExtension("webp", "image/png"), {
+    extension: "png",
+    mimeFallback: true,
+  });
+  assert.deepEqual(resolveEncodedImageExtension("avif", "image/jpeg"), {
+    extension: "jpg",
+    mimeFallback: true,
+  });
+  assert.deepEqual(resolveEncodedImageExtension("jpg", undefined), {
+    extension: "jpg",
+    mimeFallback: false,
+  });
 });

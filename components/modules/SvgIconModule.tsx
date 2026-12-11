@@ -36,40 +36,45 @@ async function rasterizeFileToSquarePngBytes(
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas 2D context unavailable");
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D context unavailable");
 
-  const radPx = Math.round(((options?.radiusPercent ?? 0) / 100) * size);
-  if (radPx > 0) {
-    ctx.beginPath();
-    ctx.roundRect(0, 0, size, size, radPx);
-    ctx.clip();
-  }
+    const radPx = Math.round(((options?.radiusPercent ?? 0) / 100) * size);
+    if (radPx > 0) {
+      ctx.beginPath();
+      ctx.roundRect(0, 0, size, size, radPx);
+      ctx.clip();
+    }
 
-  if (options?.bgHex && options.bgHex !== "transparent") {
-    ctx.fillStyle = options.bgHex;
-    ctx.fillRect(0, 0, size, size);
-  }
+    if (options?.bgHex && options.bgHex !== "transparent") {
+      ctx.fillStyle = options.bgHex;
+      ctx.fillRect(0, 0, size, size);
+    }
 
-  const pad = Math.round(size * (options?.paddingRatio ?? 0));
-  const safe = Math.max(1, size - pad * 2);
-  const scale = Math.min(
-    safe / Math.max(1, img.naturalWidth || size),
-    safe / Math.max(1, img.naturalHeight || size)
-  );
-  const dw = (img.naturalWidth || size) * scale;
-  const dh = (img.naturalHeight || size) * scale;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
-
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error(`Failed to render ${size}px PNG`))),
-      "image/png"
+    const pad = Math.round(size * (options?.paddingRatio ?? 0));
+    const safe = Math.max(1, size - pad * 2);
+    const scale = Math.min(
+      safe / Math.max(1, img.naturalWidth || size),
+      safe / Math.max(1, img.naturalHeight || size)
     );
-  });
-  return new Uint8Array(await blob.arrayBuffer());
+    const dw = (img.naturalWidth || size) * scale;
+    const dh = (img.naturalHeight || size) * scale;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error(`Failed to render ${size}px PNG`))),
+        "image/png"
+      );
+    });
+    return new Uint8Array(await blob.arrayBuffer());
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export function SvgIconModule() {

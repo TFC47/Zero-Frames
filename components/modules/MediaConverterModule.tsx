@@ -454,6 +454,13 @@ export function MediaConverterModule() {
               prev.map((it) => (it.id === item.id ? { ...it, progress: pct } : it))
             );
           },
+          onStage: (pct, stageText) => {
+            setItems((prev) =>
+              prev.map((it) =>
+                it.id === item.id ? { ...it, progress: pct, statusText: stageText } : it
+              )
+            );
+          },
           buildArgs: (inName, outName) =>
             buildMediaFfmpegArgs(inName, outName, {
               ...mediaCfg,
@@ -804,6 +811,15 @@ export function MediaConverterModule() {
       })
     );
   }, [items.length]);
+
+  useEffect(() => {
+    if (!previewItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPreviewItem(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewItem]);
 
   const handleConvertAll = async () => {
     const pending = items.filter((it) => it.status !== "processing");
@@ -1677,21 +1693,32 @@ export function MediaConverterModule() {
 
       {/* Media Playback Preview Modal */}
       {previewItem && previewItem.outputUrl && (
-        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-4">
-          <div className="bg-[#060606] border border-white/15 rounded-2xl max-w-3xl w-full p-5 space-y-4 shadow-2xl animate-zf-scale-in">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-semibold text-white">
+        <div
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm animate-zf-backdrop flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Output Media Preview"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[#060606] border border-white/15 rounded-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl animate-zf-scale-in"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-white truncate">
                   Output Media Preview
                 </h3>
-                <p className="text-xs font-mono text-cyan-300">
+                <p className="text-xs font-mono text-cyan-300 truncate">
                   {previewItem.outputFilename} •{" "}
                   {formatBytes(previewItem.outputSize)}
                 </p>
               </div>
               <button
+                type="button"
+                aria-label="Close playback preview"
                 onClick={() => setPreviewItem(null)}
-                className="p-1.5 rounded-lg bg-white/5 border border-white/15 text-white/70 hover:text-white"
+                className="p-1.5 rounded-lg shrink-0 bg-white/5 border border-white/15 text-white/70 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>

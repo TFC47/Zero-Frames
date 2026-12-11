@@ -18,6 +18,12 @@ const nextConfig: NextConfig = isStaticExport
               { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
             ],
           },
+          {
+            source: "/vendor/:path*",
+            headers: [
+              { key: "Cross-Origin-Resource-Policy", value: "cross-origin" },
+            ],
+          },
         ];
       },
     };
